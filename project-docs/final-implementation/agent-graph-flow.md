@@ -1,5 +1,7 @@
 Here is the **correct Mermaid diagram** that matches your actual LangGraph flow (including intent → planner → action → response and all conditional routing):
 
+**Code mapping:** the graph is built in `backend/app/agents/managerial_agent.py` (managerial / LangGraph). **Intent** → `intent_agent` / `create_intent_node`; **Task Planner** → `task_planner_agent` / `create_task_planner_node` (LLM JSON decomposition); **Action** → `action_agent` / `create_action_node` (MCP tool execution); **Response** → `response_agent` / `create_response_node`. Routing functions are `route_from_intent`, `route_from_planner`, `route_from_action` in the same module.
+
 ```mermaid id="k9v2m1"
 flowchart TD
 

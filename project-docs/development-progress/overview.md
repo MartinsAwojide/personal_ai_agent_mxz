@@ -43,9 +43,9 @@
 
 ## 2. How It Works
 
-### 2.1 The Four-Agent Architecture
+### 2.1 Agent architecture (LangGraph)
 
-The system uses four specialized AI agents working together:
+The system uses four specialized nodes in a **LangGraph** workflow (see [final-implementation/agent-graph-flow.md](../final-implementation/agent-graph-flow.md) for routing). Roles **as implemented in code**:
 
 ```
                     ┌─────────────────┐
@@ -57,35 +57,35 @@ The system uses four specialized AI agents working together:
                              ▼
 ┌────────────────────────────────────────────────────────────────────┐
 │                    1. INTENT AGENT                                 │
-│                    Understands what you want                       │
-│                    "agenda_preparation" confidence: 0.95           │
+│                    Classifies request → structured intent          │
+│                    (e.g. agenda_preparation, confidence: 0.95)     │
 └────────────────────────────────────────────────────────────────────┘
                              │
                              ▼
 ┌────────────────────────────────────────────────────────────────────┐
 │                    2. MANAGERIAL AGENT                             │
-│                    Creates the plan                                │
-│                    Step 1: Get calendar events                     │
-│                    Step 2: List open PRs                           │
-│                    Step 3: Create Notion agenda                    │
+│                    Orchestrates LangGraph: routes intent →        │
+│                    planner / action / response                     │
 └────────────────────────────────────────────────────────────────────┘
                              │
                              ▼
 ┌────────────────────────────────────────────────────────────────────┐
 │                    3. TASK PLANNER AGENT                           │
-│                    Tracks what's done                              │
-│                    ✅ Calendar fetched                             │
-│                    ⏳ PRs in progress                              │
-│                    ⏸ Notion agenda waiting                        │
+│                    LLM decomposer: intent → JSON task list         │
+│                    (tools, parameters, execution_order)             │
 └────────────────────────────────────────────────────────────────────┘
                              │
                              ▼
 ┌────────────────────────────────────────────────────────────────────┐
 │                    4. ACTION AGENT                                 │
-│                    Executes the tasks                              │
-│                    → Calls GitHub API                              │
-│                    → Calls Calendar API                            │
-│                    → Calls Notion API                              │
+│                    Runs MCP tools (GitHub, Notion, Calendar, Gmail) │
+│                    Loops with planner until tasks complete or error  │
+└────────────────────────────────────────────────────────────────────┘
+                             │
+                             ▼
+┌────────────────────────────────────────────────────────────────────┐
+│                    5. RESPONSE AGENT (final node)                  │
+│                    Natural-language answer back to the user        │
 └────────────────────────────────────────────────────────────────────┘
                              │
                              ▼
@@ -96,29 +96,23 @@ The system uses four specialized AI agents working together:
                     └─────────────────┘
 ```
 
+**Production (GCP):** the same graph runs inside **Cloud Run** (single container: FastAPI + static Next.js). See [deployment/gcp-cloud-run.md](../deployment/gcp-cloud-run.md) and [terraform/gcp/README.md](../../terraform/gcp/README.md). The live **HTTPS origin** is `terraform output -raw cloud_run_url` from `terraform/gcp` (no separate marketing URL is assumed in this doc).
+
 ### 2.2 Simple Example Flow
 
 **You type:** "Prepare for tomorrow's standup"
 
 **What happens behind the scenes:**
 
-1. **Intent Agent** recognizes this as an "agenda preparation" request with 95% confidence
+1. **Intent Agent** recognizes this as an "agenda preparation" request with high confidence and extracts entities.
 
-2. **Managerial Agent** creates a 3-step plan:
-   - Step 1: Fetch tomorrow's calendar events
-   - Step 2: List open pull requests needing review
-   - Step 3: Create a standup agenda in Notion
+2. **Managerial Agent** (LangGraph) routes to the **Task Planner**, which calls the LLM with the MCP tool catalog and produces a **structured JSON plan** (e.g. list calendar → list PRs → create Notion page).
 
-3. **Task Planner Agent** tracks progress:
-   - Task 1 and 2 can run simultaneously (no dependencies)
-   - Task 3 waits for both to complete
+3. **Action Agent** runs each task via **MCP** (Google Calendar, GitHub, Notion APIs).
 
-4. **Action Agent** executes:
-   - Calls Google Calendar API → gets 2 meetings
-   - Calls GitHub API → finds 3 open PRs
-   - Calls Notion API → creates agenda page
+4. **Response Agent** turns tool outputs into the final natural-language answer.
 
-5. **You receive:** A formatted response with calendar events, PR summaries, and a link to your Notion agenda
+5. **You receive:** A formatted response with calendar events, PR summaries, and a link to your Notion agenda (when integrations are connected).
 
 ### 2.3 Supported Integrations
 
@@ -140,10 +134,10 @@ The system uses four specialized AI agents working together:
 | **Frontend** | Next.js 14 + React | Fast, modern UI with real-time streaming |
 | **Backend** | FastAPI (Python) | High-performance async API |
 | **AI Orchestration** | LangGraph | Stateful multi-agent workflows |
-| **LLM Gateway** | OpenRouter | Access to Claude, GPT-4o, Llama via one API |
+| **LLM Gateway** | OpenRouter | Docs: **`openai/gpt-4o-mini`** as default; **`openai/gpt-4o`**, Llama-class models, etc. as **fallbacks** via one API |
 | **Database** | PostgreSQL | Reliable, ACID-compliant storage |
 | **Cache** | Redis | Lightning-fast state management |
-| **Auth** | Clerk | Simple, secure user management |
+| **Auth** | **Google Sign-In** + app **JWT** (cookie + optional `sessionStorage` for WebSocket) | `POST /api/v1/auth/google`; `SECRET_KEY` signs tokens ([`backend/app/api/routers/v1/auth.py`](../../backend/app/api/routers/v1/auth.py)) |
 
 ### 3.2 Why These Choices?
 
@@ -239,7 +233,7 @@ Connect your tools with one click OAuth:
 
 ### 5.1 First-Time User
 
-1. **Sign up** with Google/GitHub (powered by Clerk)
+1. **Sign in** with **Google** (OAuth ID token to the API; app-issued JWT session)
 2. **Connect your tools** with one-click OAuth
 3. **Type your first command** - "Prepare for tomorrow's standup"
 4. **Watch the magic happen** - See real-time progress
@@ -298,23 +292,23 @@ Connect your tools with one click OAuth:
 - [ ] Next.js frontend skeleton
 - [ ] PostgreSQL + Redis setup
 
-### Phase 2: Core Agents (Weeks 3-5) 🚧
-- [ ] Intent Agent with LLM classification
-- [ ] Task Planner Agent with dependency tracking
-- [ ] Action Agent with MCP execution
-- [ ] Managerial Agent orchestration
+### Phase 2: Core Agents (Weeks 3-5)
+- [x] Intent Agent with LLM classification
+- [x] Task Planner Agent with dependency tracking and JSON plans
+- [x] Action Agent with MCP execution
+- [x] Managerial Agent (LangGraph orchestration)
 
 ### Phase 3: Integrations (Weeks 6-7)
-- [ ] GitHub MCP Server (PRs, commits, issues)
-- [ ] Notion MCP Server (pages, databases)
-- [ ] Calendar MCP Server (events, scheduling)
-- [ ] Gmail MCP Server (emails, threads)
+- [x] GitHub MCP (PRs, commits, issues, repo metadata)
+- [x] Notion MCP (pages, databases)
+- [x] Calendar MCP (events, scheduling)
+- [x] Gmail MCP (emails, threads)
 
 ### Phase 4: Production (Week 8)
-- [ ] OAuth for all services
-- [ ] Rate limiting and error handling
-- [ ] Monitoring and logging
-- [ ] Deployment to production
+- [x] OAuth-related configuration for Google / GitHub / Notion (per integration)
+- [ ] Rate limiting and error handling (ongoing hardening)
+- [ ] Monitoring and logging (beyond application logs)
+- [x] **GCP deployment:** Terraform module (`terraform/gcp`) — Cloud Run, Cloud SQL (private), Memorystore Redis, Secret Manager, VPC connector (see [deployment/gcp-cloud-run.md](../deployment/gcp-cloud-run.md))
 
 ### Future Enhancements
 
@@ -331,52 +325,52 @@ Connect your tools with one click OAuth:
 
 ### 8.1 For End Users
 
-1. **Visit** `https://app.personal-ai-agent.com`
-2. **Sign up** with Google or GitHub
-3. **Connect** your tools (GitHub, Notion, Google Calendar)
-4. **Start typing** your commands
+1. **Open** the app at your deployment URL — for GCP, run `terraform output -raw cloud_run_url` in `terraform/gcp` after apply (same origin serves UI + API).
+2. **Sign in** with **Google** (`GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` in `backend/.env` or Cloud Run env from Terraform).
+3. **Connect** integrations (GitHub, Notion, Google) where the product exposes OAuth or tokens.
+4. **Start typing** commands in the chat UI.
 
-### 8.2 For Developers
+### 8.2 For Developers (local)
 
 ```bash
-# Clone the repository
-git clone https://github.com/your-org/personal-ai-agent.git
+# Clone the repository (use your org’s URL)
+git clone <your-repo-url>
+cd personal-ai-agent
 
-# Backend setup
+# Backend: prefer uv (see backend/README.md)
 cd backend
-python -m venv venv
-source venv/bin/activate
-pip install -r requirements.txt
 cp .env.example .env
-# Add your API keys
+# Edit .env: POSTGRES_*, REDIS_*, OPENROUTER_*, auth keys, etc.
 
-# Frontend setup
+uv sync
+uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+
+# Frontend (separate terminal during dev)
 cd ../frontend
-npm install
+yarn install   # or npm install
 cp .env.example .env.local
+# Set NEXT_PUBLIC_API_URL=http://localhost:8000 (or your backend URL)
 
-# Run the stack
-# Terminal 1: PostgreSQL & Redis
-brew services start postgresql redis
-
-# Terminal 2: Backend
-cd backend && uvicorn app.main:app --reload
-
-# Terminal 3: Frontend
-cd frontend && npm run dev
+yarn dev       # or npm run dev
 
 # Open http://localhost:3000
 ```
 
-### 8.3 Requirements
+PostgreSQL and Redis can run locally (Homebrew, Docker, or a shared dev instance) — match `POSTGRES_*` and `REDIS_*` in `backend/.env`. Alternatively use `./start_project.sh` if your team maintains it.
+
+### 8.3 For operators (GCP)
+
+See **[deployment/gcp-cloud-run.md](../deployment/gcp-cloud-run.md)** and **[terraform/gcp/README.md](../../terraform/gcp/README.md)** — `terraform apply`, migrations against Cloud SQL private IP, then align `HOST` / `CORS_ORIGINS` with `cloud_run_url`.
+
+### 8.4 Requirements
 
 | For Users | For Developers |
 |-----------|----------------|
-| Modern web browser | Python 3.11+ |
-| GitHub account | Node.js 18+ |
-| Notion account | PostgreSQL 15+ |
-| Google account | Redis 7+ |
-| (Optional) Gmail access | API keys (OpenRouter, Clerk) |
+| Modern web browser | Python 3.12+ (repo), `uv` recommended |
+| GitHub account (for GitHub features) | Node.js 20+ (frontend Dockerfile uses 20) |
+| Notion account (for Notion features) | PostgreSQL 15+ |
+| Google account (Calendar/Gmail) | Redis 7+ |
+| (Optional) Gmail access | API keys (OpenRouter); Google user sign-in + MCP OAuth for tools |
 
 ---
 
@@ -392,14 +386,17 @@ cd frontend && npm run dev
 
 ### 9.2 Operational Costs (Monthly)
 
-| Service | Development | Production (1000 users) |
-|---------|-------------|-------------------------|
-| OpenRouter (LLM) | $20 | $500 |
-| PostgreSQL (RDS) | $0 (local) | $50 |
-| Redis (ElastiCache) | $0 (local) | $30 |
-| Vercel (Frontend) | $0 | $20 |
-| Clerk (Auth) | $0 | $25 |
-| **Total** | ~$20/month | ~$625/month |
+Rough **planning** numbers — validate in **GCP Billing** and OpenRouter usage for your project.
+
+| Service | Development (typical) | Production-style (GCP + usage) |
+|---------|------------------------|---------------------------------|
+| OpenRouter (LLM) | Low / pay-as-you-go | Scales with tokens and model choice |
+| PostgreSQL | $0 (local) | **Cloud SQL** — tier from `cloud_sql_tier` (e.g. `db-f1-micro` for small envs) |
+| Redis | $0 (local) | **Memorystore** — `redis_memory_size_gb` |
+| App compute | $0 (local) | **Cloud Run** — CPU, memory, `min_instances`, requests |
+| Frontend hosting | $0 (local `next dev`) | **Included** in same Cloud Run container (static export + FastAPI) |
+| Auth (Google OAuth clients, if billed) | Often $0 at moderate scale | Per Google Cloud / product billing |
+| **Notes** | | No AWS RDS/ElastiCache in this repo’s Terraform; see [gcp-cloud-run.md](../deployment/gcp-cloud-run.md) |
 
 ---
 
@@ -440,19 +437,15 @@ cd frontend && npm run dev
 
 | Resource | Location |
 |----------|----------|
-| User Guide | `docs/user-guide.md` |
-| API Reference | `http://localhost:8000/docs` |
-| Developer Setup | `README.md` |
-| Architecture | `docs/architecture.md` |
+| GCP / Cloud Run (slides + runbook) | [project-docs/deployment/gcp-cloud-run.md](../deployment/gcp-cloud-run.md) |
+| Terraform GCP module | [terraform/gcp/README.md](../../terraform/gcp/README.md) |
+| API Reference (local) | `http://localhost:8000/docs` |
+| API Reference (deployed) | `https://<your-cloud-run-host>/docs` |
+| Repository root | `README.md` |
 
 ### 12.2 Contact
 
-| Purpose | Contact |
-|---------|---------|
-| Bug reports | `bugs@personal-ai-agent.com` |
-| Feature requests | `feedback@personal-ai-agent.com` |
-| Security issues | `security@personal-ai-agent.com` |
-| General questions | `support@personal-ai-agent.com` |
+Use your organization’s **GitHub Issues / team channel** for bugs, features, and security reports (no generic support addresses are maintained in this document).
 
 ---
 
@@ -464,7 +457,7 @@ cd frontend && npm run dev
 | **MCP** | Model Context Protocol - standard for tool-calling AI |
 | **MCP Server** | A service that provides tools for a specific platform (GitHub, Notion) |
 | **LangGraph** | Framework for building stateful multi-agent applications |
-| **OpenRouter** | Unified API for multiple LLM providers |
+| **OpenRouter** | Unified API for multiple LLM providers; in **`project-docs`**, **gpt-4o-mini** is the documented default and larger models are **fallbacks** |
 | **Task Decomposition** | Breaking a complex request into smaller steps |
 | **Dependency Graph** | Map of which tasks depend on others |
 | **Streaming** | Real-time response delivery as the AI thinks |
@@ -483,8 +476,9 @@ cd frontend && npm run dev
 - ✅ **Structured outputs** ready for action
 
 **Ready to get started?**
-- **Users:** Visit `https://app.personal-ai-agent.com`
-- **Developers:** Clone the repository and follow the setup guide
+- **Users:** Open your deployed URL (e.g. `terraform output -raw cloud_run_url` on GCP).
+- **Developers:** Clone the repository, configure `backend/.env`, and follow §8.2 above.
+- **Operators:** Follow [gcp-cloud-run.md](../deployment/gcp-cloud-run.md) for Terraform and post-deploy steps.
 
 ---
 

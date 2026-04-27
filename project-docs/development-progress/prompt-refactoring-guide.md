@@ -62,3 +62,5 @@ INTENT_CLASSIFIER_PROMPT = _read_prompt("intent", "classifier")
 
 To modify a system prompt, simply locate the corresponding `.md` file in the `backend/system_prompts/` directory and edit it. Your changes will be reflected in the application automatically on the next run. **There is no longer any need to edit `backend/app/core/prompts.py` to change the content of a prompt.**
 
+**Deployment:** After editing prompts, redeploy or restart the API (locally or on **GCP Cloud Run** — see [project-docs/deployment/gcp-cloud-run.md](../deployment/gcp-cloud-run.md)).
+

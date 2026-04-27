@@ -5,11 +5,21 @@ This document provides a comprehensive overview of the backend API endpoints. It
 
 ## Authentication
 
-All API endpoints require authentication. The current user is identified via a JWT token passed in the `Authorization` header.
+Users sign in with **Google** (`POST /api/v1/auth/google` with a Google **ID token**). The API returns an **app-issued JWT** and sets an **`httpOnly` `access_token` cookie**. Protected routes accept that cookie (`credentials: 'include'`) and/or a **`Bearer`** JWT in the `Authorization` header (and WebSocket clients may pass `access_token` as a query param where implemented). See [`backend/app/api/deps.py`](../../backend/app/api/deps.py) `get_current_user`.
 
 ## Base URL
 
-The base URL for all API endpoints is `/api/v1/`.
+The path prefix for versioned HTTP APIs is **`/api/v1/`** (e.g. `POST /api/v1/chat/`).
+
+### Environments
+
+| Environment | Origin | Notes |
+|-------------|--------|--------|
+| **Local dev** | `http://localhost:8000` (typical) | Set `NEXT_PUBLIC_API_URL` on the frontend to this origin. Swagger: `http://localhost:8000/docs`. |
+| **GCP (Cloud Run)** | `https://<region>-<project-hash>-<service>.a.run.app` or your custom domain | Use `terraform output -raw cloud_run_url` from [`terraform/gcp`](../../terraform/gcp). Same host serves the **Next.js static UI** and the API (single container). Open `…/docs` on that host for Swagger. |
+| **WebSocket** | Same origin as the API | Chat WebSocket path is under `/ws` (e.g. `wss://<host>/ws/chat` per your client). |
+
+Authentication: the same **Google-backed JWT session** applies in every environment (cookie-first, optional `Authorization` / query token).
 
 ---
 
@@ -388,7 +398,7 @@ Creates a new user.
     *   `email` (EmailStr): The user's email address.
     *   `first_name` (str, optional): The user's first name.
     *   `last_name` (str, optional): The user's last name.
-    *   `clerk_id` (str): The user's ID from Clerk.
+    *   `google_id` (str): The user's **Google** subject ID (`sub` from the ID token).
 *   **Responses:**
     *   `200 OK`: Returns the created `User` object.
 

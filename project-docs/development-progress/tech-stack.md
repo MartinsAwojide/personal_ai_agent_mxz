@@ -21,8 +21,8 @@ This document defines the complete technology stack for the **Personal AI Agent*
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                              PRESENTATION LAYER                              │
 │  ┌─────────────────────────────────────────────────────────────────────┐    │
-│  │                    Next.js 14 (React 18)                            │    │
-│  │         Tailwind CSS · Clerk Auth · Server Components               │    │
+│  │                    Next.js 14.2 (React 18)                          │    │
+│  │         Tailwind CSS · Google Sign-In · Server Components            │    │
 │  └─────────────────────────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
@@ -53,7 +53,7 @@ This document defines the complete technology stack for the **Personal AI Agent*
 │                                AI & LLM                                      │
 │  ┌─────────────────────────────────────────────────────────────────────┐    │
 │  │                      OpenRouter Gateway                              │    │
-│  │   Claude 3.5 Sonnet · GPT-4o · Llama 3 70B · Gemini                 │    │
+│  │   Default: GPT-4o mini · Fallbacks: GPT-4o · Llama 3 70B · Claude · …   │    │
 │  └─────────────────────────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────────────────────┘
                                       │
@@ -70,8 +70,8 @@ This document defines the complete technology stack for the **Personal AI Agent*
 ┌─────────────────────────────────────────────────────────────────────────────┐
 │                           EXTERNAL SERVICES                                  │
 │  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐      │
-│  │  GitHub  │  │  Notion  │  │ Google   │  │  Gmail   │  │  Clerk   │      │
-│  │   API    │  │   API    │  │Calendar  │  │   API    │  │   Auth   │      │
+│  │  GitHub  │  │  Notion  │  │ Google   │  │  Gmail   │  │ Sign-in  │      │
+│  │   API    │  │   API    │  │Calendar  │  │   API    │  │  Google  │      │
 │  └──────────┘  └──────────┘  └──────────┘  └──────────┘  └──────────┘      │
 └─────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -84,9 +84,9 @@ This document defines the complete technology stack for the **Personal AI Agent*
 
 | Technology | Version | Purpose | Rationale |
 |------------|---------|---------|-----------|
-| **Python** | 3.11+ | Runtime | Async support, rich ecosystem, type hints |
-| **FastAPI** | 0.104+ | Web Framework | Async native, automatic OpenAPI docs, Pydantic v2 |
-| **Uvicorn** | 0.24+ | ASGI Server | High-performance, production-ready |
+| **Python** | 3.11+ (`requires-python`); **3.12** in `Dockerfile` | Runtime | Async support, rich ecosystem, type hints |
+| **FastAPI** | ≥0.115 (`pyproject.toml`) | Web Framework | Async native, automatic OpenAPI docs, Pydantic v2 |
+| **Uvicorn** | ≥0.32 (`pyproject.toml`) | ASGI Server | High-performance, production-ready |
 
 **Key Features Used:**
 - Async/await for concurrent request handling
@@ -98,8 +98,8 @@ This document defines the complete technology stack for the **Personal AI Agent*
 
 | Technology | Version | Purpose | Rationale |
 |------------|---------|---------|-----------|
-| **LangGraph** | 0.0.20+ | Agent Orchestration | Stateful multi-agent workflows, cycle detection |
-| **LangChain** | 0.1.0+ | LLM Utilities | Prompt templates, output parsers |
+| **LangGraph** | ≥0.2 (`pyproject.toml`) | Agent Orchestration | Stateful multi-agent workflows, cycle detection |
+| **OpenAI Python SDK** | ≥1.0 | LLM client | Used with OpenRouter-compatible base URL where configured |
 
 **Why LangGraph over other frameworks:**
 
@@ -145,14 +145,17 @@ This document defines the complete technology stack for the **Personal AI Agent*
 | **OpenRouter** | API v1 | LLM Gateway | Single API for multiple models, fallback support |
 | **httpx** | 0.25+ | HTTP Client | Async, HTTP/2 support |
 
+**Model defaults in this documentation (`project-docs` only):** **`openai/gpt-4o-mini`** is the **default** model. **`openai/gpt-4o`**, **`meta-llama/llama-3-70b-instruct`**, Claude-class routes, and other OpenRouter IDs are described as **fallbacks** when more capability or diversity is needed.
+
 **Supported Models & Use Cases:**
 
 | Model | Provider | Temperature | Use Case |
 |-------|----------|-------------|-----------|
-| `claude-3.5-sonnet` | Anthropic | 0.2-0.3 | Intent classification, task decomposition |
-| `gpt-4o` | OpenAI | 0.3-0.5 | Response generation, summarization |
-| `llama-3-70b` | Meta | 0.5-0.7 | Creative tasks, brainstorming |
-| `gemini-pro` | Google | 0.3 | Backup, cost optimization |
+| `gpt-4o-mini` | OpenAI | 0.2-0.4 | **Default** (per docs): most agent/chat calls, cost-aware |
+| `gpt-4o` | OpenAI | 0.3-0.5 | **Fallback**: heavier reasoning, summarization |
+| `claude-3.5-sonnet` | Anthropic | 0.2-0.3 | **Fallback**: intent / decomposition style tasks (when selected) |
+| `llama-3-70b` | Meta | 0.5-0.7 | **Fallback**: creative tasks, brainstorming |
+| `gemini-pro` | Google | 0.3 | **Fallback**: backup, cost optimization |
 
 **Why OpenRouter over direct API:**
 
@@ -168,27 +171,17 @@ This document defines the complete technology stack for the **Personal AI Agent*
 
 | Technology | Version | Purpose | Rationale |
 |------------|---------|---------|-----------|
-| **Clerk** | Latest | Auth Platform | Pre-built UI, webhooks, session management |
-| **python-jose** | 3.3+ | JWT | Token verification |
-| **passlib** | 1.7+ | Password Hashing | bcrypt support |
-| **cryptography** | 41+ | Encryption | MCP token encryption |
+| **Google Identity** | OAuth 2.0 / ID tokens | **End-user sign-in** | `@react-oauth/google` on the frontend; `POST /api/v1/auth/google` verifies the ID token and issues an app JWT ([`backend/app/api/routers/v1/auth.py`](../../backend/app/api/routers/v1/auth.py)) |
+| **python-jose** / **PyJWT** | 3.3+ | App **JWT** signing | Session after Google login (`SECRET_KEY`, `ALGORITHM`) |
+| **google-auth** | 2.x | Verify Google ID tokens | Used in `auth_google` |
+| **cryptography** | 41+ | TLS / crypto helpers | MCP and HTTPS |
 
-**Authentication Flow:**
+**Authentication flow (summary):**
 
-```python
-# Clerk webhook handling
-@app.post("/api/webhooks/clerk")
-async def clerk_webhook(request: Request):
-    payload = await request.json()
-    event_type = payload.get("type")
-    
-    if event_type == "user.created":
-        # Create user in PostgreSQL
-        await create_user(payload["data"])
-    elif event_type == "user.deleted":
-        # Soft delete user
-        await deactivate_user(payload["data"]["id"])
-```
+1. User signs in with **Google** in the browser (`frontend/components/auth/SignIn.tsx`).
+2. Frontend posts `{ id_token }` to **`POST /api/v1/auth/google`**.
+3. Backend verifies the token, upserts `users` (by **`google_id`**, email, …), returns **`access_token`** and sets an **`httpOnly` cookie** (`set_access_cookies`).
+4. `apiFetch` uses **`credentials: 'include'`** ([`frontend/lib/api/client.ts`](../../frontend/lib/api/client.ts)); WebSocket clients may read **`sessionStorage.access_token`** when a header/query JWT is required.
 
 ### 2.6 MCP (Model Context Protocol) Servers
 
@@ -399,19 +392,34 @@ repos:
 
 | Option | Backend | Frontend | Database | Cache |
 |--------|---------|----------|----------|-------|
-| **Local Dev** | Uvicorn | Next.js dev | PostgreSQL (local) | Redis (local) |
-| **Production (AWS)** | ECS/Lambda | Vercel | RDS | ElastiCache |
-| **Production (Self-hosted)** | Gunicorn + Nginx | Nginx | PostgreSQL | Redis |
+| **Local dev** | `uv run uvicorn` (FastAPI) | `next dev` / `yarn dev` | PostgreSQL (local or remote) | Redis (local or remote) |
+| **Production (GCP — implemented)** | **Cloud Run** (single container) | **Static Next.js** baked into same image (`frontend/out` → FastAPI `static/`) | **Cloud SQL for PostgreSQL** (private IP) | **Memorystore (Redis)** |
+| **IaC** | [terraform/gcp](../../terraform/gcp) provisions VPC, VPC connector, Artifact Registry, Docker build+push, Secret Manager IAM, Cloud Run env | | | |
+
+The root [Dockerfile](../../Dockerfile) builds the production image: Node 20 builds the frontend; Python 3.12 + `uv sync` runs the API. Terraform’s `docker_image` resource uses repo root as build context ([terraform/gcp/main.tf](../../terraform/gcp/main.tf)).
 
 ### 5.2 Environment Variables
 
+**Local (`backend/.env`):** the app reads discrete **`POSTGRES_*`** and **`REDIS_*`** keys; [`DATABASE_URL`](../../backend/app/config.py) is derived in code (`Settings.DATABASE_URL`), not required as a single env var.
+
 ```bash
-# Backend (.env)
-DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/db
-REDIS_URL=redis://localhost:6379/0
+# Backend (.env) — illustrative
+POSTGRES_HOST=localhost
+POSTGRES_PORT=5432
+POSTGRES_USER=postgres
+POSTGRES_PASSWORD=postgres
+POSTGRES_DB=personal_ai_agent
+REDIS_HOST=localhost
+REDIS_PORT=6379
+REDIS_DB=0
 OPENROUTER_API_KEY=sk-or-v1-xxx
-CLERK_SECRET_KEY=sk_xxx
+# Docs: default gpt-4o-mini; fallbacks in OPENROUTER_FALLBACK_MODELS (runtime may differ)
+OPENROUTER_DEFAULT_MODEL=openai/gpt-4o-mini
+OPENROUTER_FALLBACK_MODELS=openai/gpt-4o,meta-llama/llama-3-70b-instruct
+# Plus GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET (sign-in), SECRET_KEY (JWT), MCP OAuth secrets as used in your deployment
 ```
+
+**GCP (Cloud Run):** Terraform sets the same variable names as in [`terraform/gcp/main.tf`](../../terraform/gcp/main.tf) — including `POSTGRES_HOST` = Cloud SQL private IP, `REDIS_HOST` = Memorystore host, `OPENROUTER_DEFAULT_MODEL` from `openrouter_default_model`, and Secret Manager refs for `SECRET_KEY`, `POSTGRES_PASSWORD`, optional `OPENROUTER_API_KEY`, OAuth secrets, etc. See [project-docs/deployment/gcp-cloud-run.md](../deployment/gcp-cloud-run.md).
 
 ### 5.3 Resource Requirements
 
@@ -463,57 +471,64 @@ CLERK_SECRET_KEY=sk_xxx
 
 ### 7.1 Backend Dependencies
 
-```txt
-# Core
-fastapi==0.104.1
-uvicorn[standard]==0.24.0
-pydantic==2.5.0
-pydantic-settings==2.1.0
+Pinned in **`backend/pyproject.toml`** and **`backend/uv.lock`** (install with **`uv sync`**). Representative direct dependencies:
 
-# Database
-sqlalchemy==2.0.23
-asyncpg==0.29.0
-alembic==1.12.1
-redis==5.0.1
-
-# AI & Agents
-langgraph==0.0.20
-langchain==0.1.0
-httpx==0.25.1
-
-# Auth
-clerk-backend-api==0.1.0
-python-jose[cryptography]==3.3.0
-
-# Utilities
-python-dotenv==1.0.0
-email-validator==2.1.0
-python-multipart==0.0.6
+```toml
+# Excerpt — see backend/pyproject.toml for the full list
+dependencies = [
+    "mcp[cli]",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "pydantic-settings>=2.6",
+    "sqlalchemy[asyncio]>=2.0",
+    "asyncpg>=0.30",
+    "alembic>=1.14",
+    "redis>=5.2",
+    "httpx>=0.28",
+    "PyJWT[crypto]>=2.9",
+    "langgraph>=0.2",
+    "google-auth>=2.30",
+    "openai>=1.0",
+    "notion-client>=2.2.1",
+    "google-api-python-client>=2.128.0",
+    # …
+]
 ```
 
 ### 7.2 Frontend Dependencies
 
+From **`frontend/package.json`** (as committed):
+
 ```json
 {
+  "name": "frontend",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "STATIC_EXPORT=1 next build",
+    "start": "next start",
+    "lint": "next lint"
+  },
   "dependencies": {
-    "next": "14.0.4",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
-    "@clerk/nextjs": "^4.29.0",
-    "zustand": "^4.4.7",
-    "@tanstack/react-query": "^5.12.0",
-    "react-markdown": "^9.0.1",
-    "react-syntax-highlighter": "^15.5.0",
-    "@heroicons/react": "^2.0.18",
-    "@headlessui/react": "^1.7.17",
-    "tailwindcss": "^3.3.6"
+    "@react-oauth/google": "^0.13.5",
+    "date-fns": "^4.1.0",
+    "lucide-react": "^1.9.0",
+    "next": "14.2.18",
+    "react": "^18",
+    "react-dom": "^18",
+    "sonner": "^2.0.7",
+    "zustand": "^5.0.12"
   },
   "devDependencies": {
-    "@types/node": "^20.10.5",
-    "@types/react": "^18.2.45",
-    "typescript": "^5.3.3",
-    "eslint": "^8.56.0",
-    "prettier": "^3.1.1"
+    "@types/node": "^20",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "eslint": "^8",
+    "eslint-config-next": "14.2.18",
+    "postcss": "^8",
+    "tailwindcss": "^3.4.1",
+    "typescript": "^5"
   }
 }
 ```
@@ -532,7 +547,7 @@ python-multipart==0.0.6
 | Database | PostgreSQL, MongoDB, SQLite | **PostgreSQL** | ACID, JSON support, reliability |
 | Cache | Redis, Memcached, In-memory | **Redis** | Data structures, persistence |
 | LLM Gateway | OpenRouter, Direct, LiteLLM | **OpenRouter** | Multi-model, fallback, cost control |
-| Auth | Clerk, Auth0, Supabase | **Clerk** | Pre-built UI, webhooks, session mgmt |
+| Auth | Clerk, Auth0, Google-only | **Google Sign-In + app JWT** | Matches current frontend/backend; no Clerk in `frontend/package.json` |
 
 ### 8.2 Trade-offs Analyzed
 
@@ -558,13 +573,14 @@ MAJOR.MINOR.PATCH
 
 ### 9.2 Current Versions
 
-| Component | Current | Next Planned | EOL |
-|-----------|---------|--------------|-----|
-| Python | 3.11 | 3.12 (Q2 2024) | 2027 |
-| FastAPI | 0.104 | 0.105 | - |
-| Next.js | 14.0 | 14.1 | - |
-| PostgreSQL | 15 | 16 | 2027 |
-| Redis | 7 | 7.2 | 2026 |
+| Component | Current (repo) | Notes |
+|-----------|----------------|-------|
+| Python | 3.11+ required; **3.12** in `Dockerfile` | Local dev often 3.11; lock file pins resolved versions |
+| FastAPI / Uvicorn | Lower bounds in `pyproject.toml` | Exact builds in `uv.lock` |
+| Next.js | **14.2.18** | See `frontend/package.json` |
+| LangGraph | **≥0.2** | See `backend/pyproject.toml` |
+| PostgreSQL | 15+ typical locally | Cloud SQL version set in Terraform |
+| Redis | 7.x typical | Used for cache / rate limiting where enabled |
 
 ### 9.3 Upgrade Policy
 - Security patches: Within 48 hours
@@ -588,7 +604,7 @@ MAJOR.MINOR.PATCH
 
 | Layer | Protection | Implementation |
 |-------|-----------|----------------|
-| Authentication | JWT | Clerk tokens |
+| Authentication | JWT | Issued by FastAPI after Google ID token verification |
 | Rate Limiting | Redis | 100 req/min per user |
 | Input Validation | Pydantic | Schema validation |
 | CORS | Origin checking | Configurable whitelist |
@@ -605,50 +621,50 @@ MAJOR.MINOR.PATCH
 git clone https://github.com/your-org/personal-ai-agent.git
 cd personal-ai-agent
 
-# Backend setup
+# Backend setup (uv — see backend/pyproject.toml + uv.lock)
 cd backend
-python -m venv venv
-source venv/bin/activate  # Windows: venv\Scripts\activate
-pip install -r requirements.txt
 cp .env.example .env
 # Edit .env with your credentials
+uv sync
 
-# Frontend setup
+# Frontend setup (package manager: npm or yarn — repo uses a lockfile if present)
 cd ../frontend
-npm install
 cp .env.example .env.local
 # Edit .env.local with your credentials
+# Pick one package manager (both yarn.lock and package-lock.json may be present)
+yarn install   # or: npm install
 
 # Start services
-# Terminal 1: PostgreSQL & Redis
+# Terminal 1: PostgreSQL & Redis (or Docker equivalents)
 brew services start postgresql
 brew services start redis
 
 # Terminal 2: Backend
 cd backend
-alembic upgrade head
-uvicorn app.main:app --reload
+uv run alembic upgrade head
+uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 # Terminal 3: Frontend
-cd frontend
-npm run dev
+cd ../frontend
+yarn dev       # or: npm run dev
 
-# Open browser
-open http://localhost:3000
+# Open browser — frontend http://localhost:3000, API docs http://localhost:8000/docs
 ```
 
 ### 11.2 Required System Tools
 
 ```bash
-# macOS
-brew install python@3.11 postgresql@15 redis node@18
+# macOS (examples)
+brew install uv python@3.11 postgresql@15 redis node@20
 
-# Ubuntu/Debian
+# Ubuntu/Debian (examples)
 sudo apt update
-sudo apt install python3.11 postgresql-15 redis-server nodejs npm
+sudo apt install python3.11 postgresql-15 redis-server
+# Install Node 20+ from NodeSource or nvm; install uv from https://docs.astral.sh/uv/
 
-# Windows (using Chocolatey)
+# Windows (using Chocolatey) — examples
 choco install python postgresql redis nodejs
+# Install uv: https://docs.astral.sh/uv/
 ```
 
 ---
@@ -661,7 +677,7 @@ choco install python postgresql redis nodejs
 | **LangGraph** | Framework for building stateful multi-agent applications |
 | **OpenRouter** | Unified API gateway for multiple LLM providers |
 | **SSE** | Server-Sent Events - streaming protocol for one-way communication |
-| **Clerk** | Authentication and user management platform |
+| **Google OAuth** | End-user sign-in; separate OAuth flows for Calendar/Gmail MCP |
 | **Pydantic** | Data validation library for Python |
 | **SQLAlchemy** | SQL toolkit and ORM for Python |
 | **Zustand** | Small, fast state management for React |

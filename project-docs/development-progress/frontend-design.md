@@ -598,7 +598,7 @@ const handleStreamingResponse = async (message: string) => {
 │  ┌─────────────────────────────────────────────────────────────────────┐    │
 │  │                    AI PREFERENCES                                    │    │
 │  │                                                                      │    │
-│  │  Default Model:      [Claude 3.5 Sonnet (Balanced)     ]            │    │
+│  │  Default Model:      [GPT-4o mini (docs default)       ]            │    │
 │  │  Response Style:     [Concise   ] [Detailed   ] [Auto]              │    │
 │  │                                                                      │    │
 │  │  ☑ Enable streaming responses                                       │    │

@@ -28,3 +28,9 @@ Several documentation files have been updated to reflect the recent changes:
 *   **`backend/README.md` and `frontend/README.md`:** The README files for the backend and frontend have been updated with standalone instructions for development.
 *   **`project-docs/mcp-updates-summary.md`:** A new document has been added that provides a canonical list of tools available across all MCP servers.
 *   **`project-docs/recent-updates-summary.md`:** This document provides a high-level summary of all the recent changes to the project.
+
+## GCP / Terraform production
+
+*   **`terraform/gcp`:** Terraform module provisions **VPC**, **VPC access connector**, **Cloud SQL (PostgreSQL, private IP)**, **Memorystore Redis**, **Secret Manager** secrets and IAM, **Artifact Registry**, Docker **build+push** from the repo root **Dockerfile**, and **Cloud Run (gen2)** with application env vars wired to Cloud SQL, Redis, OpenRouter, and OAuth-related secrets.
+*   **`project-docs/deployment/gcp-cloud-run.md`:** Slide-oriented runbook (architecture diagram, local vs prod table, outputs, cost framing) aligned with Terraform and `backend/app/config.py`.
+*   **`project-docs/development-progress/`** (overview, tech-stack, engineering-design, api_documentation): Updated so **GCP** is the documented production path (replacing older AWS/Vercel-style narratives where applicable); production URL is described via **`terraform output -raw cloud_run_url`**, not placeholder product domains.

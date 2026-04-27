@@ -18,14 +18,14 @@
 
 | Layer | Technology | Purpose |
 |-------|------------|---------|
-| **Frontend** | Next.js 14 (App Router) | UI, prompt input, streaming responses |
+| **Frontend** | Next.js 14.2 (App Router) | UI, prompt input, streaming responses |
 | **Backend** | FastAPI (Python 3.11+) | Agent orchestration, API endpoints |
 | **Agent Framework** | LangGraph | Stateful multi-agent workflows |
 | **Database** | PostgreSQL (via SQLAlchemy + asyncpg) | User preferences, audit logs, session persistence |
 | **Cache/State** | Redis | Agent state, task planning state, rate limiting |
-| **AI Gateway** | OpenRouter | LLM access (Claude, GPT-4o, Llama) |
+| **AI Gateway** | OpenRouter | LLM access (docs: **gpt-4o-mini** default; **gpt-4o** / Llama / others as fallbacks) |
 | **MCP Servers** | Python modules | GitHub, Notion, Calendar, Gmail integration |
-| **Auth** | Clerk | User authentication, session management |
+| **Auth** | **Google Sign-In** + app **JWT** | ID token via `POST /api/v1/auth/google`; `SECRET_KEY` signs session JWT; cookies + optional Bearer ([`backend/app/api/deps.py`](../../backend/app/api/deps.py)) |
 
 ### 1.2 Project Structure
 
@@ -42,12 +42,13 @@ personal-ai-agent/
 │   │   ├── api/             # FastAPI routes
 │   │   ├── core/            # Core business logic
 │   │   ├── db/              # Database models & repositories
-│   │   ├── mcp/             # MCP server implementations
+│   │   ├── mcp_alt/         # FastMCP tool servers (agent registry)
+│   │   ├── mcp/             # HTTP-style MCP helpers (invoke path)
 │   │   ├── services/        # Service layer
 │   │   └── utils/           # Utilities
 │   ├── tests/
-│   ├── requirements.txt
-│   └── pyproject.toml
+│   ├── pyproject.toml
+│   └── uv.lock
 ├── .env
 ├── .gitignore
 └── README.md
@@ -109,13 +110,19 @@ backend/
 │   │       ├── plan_repository.py
 │   │       └── audit_repository.py
 │   │
-│   ├── mcp/                       # MCP Server implementations
+│   ├── mcp_alt/                   # FastMCP @server.tool definitions (primary for agents)
+│   │   ├── github.py
+│   │   ├── notion.py
+│   │   ├── mcp_calendar.py
+│   │   └── gmail.py
+│   │
+│   ├── mcp/                       # HTTP MCP invoke helpers (registry / legacy paths)
 │   │   ├── __init__.py
-│   │   ├── base.py                # Base MCP server class
-│   │   ├── github.py              # GitHub MCP server
-│   │   ├── notion.py              # Notion MCP server
-│   │   ├── calendar.py            # Google Calendar MCP server
-│   │   └── gmail.py               # Gmail MCP server
+│   │   ├── base.py
+│   │   ├── github.py
+│   │   ├── notion.py
+│   │   ├── calendar.py
+│   │   └── gmail.py
 │   │
 │   ├── services/                  # Service layer
 │   │   ├── __init__.py
@@ -145,9 +152,8 @@ backend/
 ├── alembic/                       # Database migrations
 │   └── versions/
 │
-├── requirements.txt
-├── requirements-dev.txt
 ├── pyproject.toml
+├── uv.lock
 ├── .env.example
 └── .python-version
 ```
@@ -156,124 +162,68 @@ backend/
 
 #### 2.2.1 Main Application Entrypoint
 
+The canonical entrypoint is [`backend/app/main.py`](../../backend/app/main.py). Below is a trimmed excerpt showing config, MCP alt registry wiring, and representative routers (see the file for the full list, `AuthMiddleware`, health check, and static `FileResponse` serving).
+
 ```python
-# backend/app/main.py
+# backend/app/main.py (excerpt)
 from contextlib import asynccontextmanager
+import logging
+
+from app.config import settings
+from app.logging_config import configure_logging
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-import logging
-
-from app.api.v1 import chat, agents, mcp, webhooks
+from app.api.middleware import AuthMiddleware
+from app.api.routers.v1 import agents, chat, mcp, mcp_oauth, webhooks, user_router, audit_log_router, chat_history_router, plan_router, task_router, session_router, auth, mcp_credential_router
 from app.api.websocket import chat as ws_chat
 from app.core.openrouter import OpenRouterClient
-from app.core.config import settings
-from app.db.session import init_db, close_db
+from app.db.session import close_db, init_db
 from app.services.cache_service import redis_client
-from app.services.mcp_registry import mcp_registry
-from app.agents.managerial_agent import create_managerial_graph
+from app.mcp_alt.registry import mcp_alt_registry as mcp_registry_service
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+configure_logging(
+    level=settings.LOG_LEVEL,
+    debug=settings.DEBUG,
+    log_sqlalchemy_engine=settings.LOG_SQL,
 )
 logger = logging.getLogger(__name__)
 
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """
-    Lifespan context manager for startup and shutdown events.
-    """
-    # Startup
-    logger.info("Starting up...")
-    
-    # Initialize database connection pool
     await init_db()
-    
-    # Initialize Redis connection
     await redis_client.connect()
-    
-    # Initialize OpenRouter client
     app.state.openrouter = OpenRouterClient(
-        api_key=settings.OPENROUTER_API_KEY,
-        base_url=settings.OPENROUTER_BASE_URL
+        api_key=settings.OPENROUTER_API_KEY or None,
+        base_url=settings.OPENROUTER_BASE_URL,
     )
-    
-    # Initialize MCP registry
-    await mcp_registry.initialize()
-    
-    # Initialize LangGraph agent
-    app.state.managerial_graph = create_managerial_graph()
-    
-    logger.info("Startup complete")
-    
+    await mcp_registry_service.initialize()
+    logger.info("startup complete")
     yield
-    
-    # Shutdown
-    logger.info("Shutting down...")
     await close_db()
     await redis_client.disconnect()
-    logger.info("Shutdown complete")
+    logger.info("shutdown complete")
 
-# Create FastAPI app
-app = FastAPI(
-    title="Personal AI Agent API",
-    version="3.0.0",
-    description="Multi-Agent Personal AI System with LangGraph",
-    lifespan=lifespan
-)
 
-# Add middleware
+app = FastAPI(title="Personal AI Agent API", version="3.0.0", lifespan=lifespan)
+app.add_middleware(AuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=settings.allowed_hosts_list)
 
-app.add_middleware(
-    TrustedHostMiddleware,
-    allowed_hosts=settings.ALLOWED_HOSTS
-)
-
-# Include routers
 app.include_router(chat.router, prefix="/api/v1/chat", tags=["chat"])
 app.include_router(agents.router, prefix="/api/v1/agents", tags=["agents"])
 app.include_router(mcp.router, prefix="/api/v1/mcp", tags=["mcp"])
+app.include_router(mcp_oauth.router, prefix="/api/v1/mcp", tags=["mcp"])
 app.include_router(webhooks.router, prefix="/api/v1/webhooks", tags=["webhooks"])
-app.include_router(ws_chat.router, prefix="/ws", tags=["websocket"])
-
-@app.get("/health")
-async def health_check():
-    """Health check endpoint."""
-    return {
-        "status": "healthy",
-        "version": "3.0.0",
-        "services": {
-            "database": await _check_db(),
-            "redis": await _check_redis()
-        }
-    }
-
-async def _check_db():
-    """Check database connectivity."""
-    try:
-        from app.db.session import async_session_factory
-        async with async_session_factory() as session:
-            await session.execute("SELECT 1")
-        return "connected"
-    except Exception as e:
-        return f"error: {str(e)}"
-
-async def _check_redis():
-    """Check Redis connectivity."""
-    try:
-        await redis_client.ping()
-        return "connected"
-    except Exception as e:
-        return f"error: {str(e)}"
+app.include_router(user_router.router, prefix="/api/v1/users", tags=["users"])
+# … plan_router, task_router, session_router, mcp_credential_router, ws_chat, auth, /health, static catch-all
 ```
 
 #### 2.2.2 Configuration
@@ -322,13 +272,16 @@ class Settings(BaseSettings):
     # OpenRouter
     OPENROUTER_API_KEY: str
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
-    OPENROUTER_DEFAULT_MODEL: str = "anthropic/claude-3.5-sonnet"
+    OPENROUTER_DEFAULT_MODEL: str = "openai/gpt-4o-mini"
     OPENROUTER_FALLBACK_MODELS: List[str] = ["openai/gpt-4o", "meta-llama/llama-3-70b-instruct"]
     
-    # Clerk Auth
-    CLERK_SECRET_KEY: str
-    CLERK_PUBLISHABLE_KEY: str
-    CLERK_WEBHOOK_SECRET: str
+    # Google Sign-In (user login — verify ID token server-side)
+    GOOGLE_CLIENT_ID: str
+    GOOGLE_CLIENT_SECRET: Optional[str] = None
+    
+    # App JWT (set a long random SECRET_KEY in production)
+    SECRET_KEY: str
+    ALGORITHM: str = "HS256"
     
     # MCP Server Credentials
     GITHUB_CLIENT_ID: Optional[str] = None
@@ -336,9 +289,6 @@ class Settings(BaseSettings):
     
     NOTION_CLIENT_ID: Optional[str] = None
     NOTION_CLIENT_SECRET: Optional[str] = None
-    
-    GOOGLE_CLIENT_ID: Optional[str] = None
-    GOOGLE_CLIENT_SECRET: Optional[str] = None
     
     # Rate Limiting
     RATE_LIMIT_REQUESTS: int = 100
@@ -370,7 +320,7 @@ class User(Base):
     __tablename__ = "users"
     
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    clerk_id = Column(String(255), unique=True, nullable=False, index=True)
+    google_id = Column(String(255), unique=True, nullable=True, index=True)
     email = Column(String(255), nullable=False)
     name = Column(String(255))
     avatar_url = Column(String(500))
@@ -1167,20 +1117,17 @@ frontend/
 │   ├── layout.tsx                 # Root layout
 │   ├── page.tsx                   # Home page
 │   ├── globals.css                # Global styles
-│   ├── api/
-│   │   └── auth/
-│   │       └── webhook/
-│   │           └── route.ts       # Clerk webhook handler
+│   ├── api/                       # (optional) Next route handlers if added
 │   ├── dashboard/
 │   │   └── page.tsx               # Dashboard page
 │   ├── settings/
 │   │   └── page.tsx               # Settings page
 │   └── (auth)/
-│       ├── sign-in/[[...sign-in]]/
-│       │   └── page.tsx
-│       └── sign-up/[[...sign-up]]/
-│           └── page.tsx
+│       └── sign-in/
+│           └── page.tsx           # wraps components/auth/SignIn.tsx (Google)
 ├── components/
+│   ├── auth/
+│   │   └── SignIn.tsx             # Google OAuth (ID token → POST /api/v1/auth/google)
 │   ├── chat/
 │   │   ├── ChatInterface.tsx      # Main chat component
 │   │   ├── ChatMessage.tsx        # Individual message
@@ -1204,8 +1151,7 @@ frontend/
 │   │   ├── client.ts              # API client
 │   │   └── types.ts               # API types
 │   ├── hooks/
-│   │   ├── useChat.ts             # Chat hook with streaming
-│   │   ├── useAuth.ts             # Auth hook
+│   │   ├── useChat.ts             # Chat hook with streaming (WebSocket)
 │   │   └── useMCPServers.ts       # MCP server hook
 │   ├── store/
 │   │   ├── chatStore.ts           # Zustand chat store
@@ -1226,6 +1172,8 @@ frontend/
 
 ### 3.2 Core Frontend Components
 
+The TSX in §3.2 is **illustrative** (patterns for streaming and auth); real components live under `frontend/app/` and `frontend/components/`. Prefer the committed sources when implementing.
+
 #### 3.2.1 Chat Interface with Streaming
 
 ```tsx
@@ -1236,7 +1184,7 @@ import { useState, useRef, useEffect } from 'react';
 import { useChat } from '@/lib/hooks/useChat';
 import { MessageList } from './MessageList';
 import { ChatInput } from './ChatInput';
-import { useAuth } from '@clerk/nextjs';
+// Session: httpOnly cookie from POST /api/v1/auth/google; optional Bearer from sessionStorage for some transports
 
 interface Message {
   id: string;
@@ -1251,7 +1199,8 @@ interface Message {
 }
 
 export function ChatInterface() {
-  const { getToken } = useAuth();
+  const token =
+    typeof window !== 'undefined' ? sessionStorage.getItem('access_token') : null;
   const [messages, setMessages] = useState<Message[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [sessionId, setSessionId] = useState<string | null>(null);
@@ -1290,12 +1239,12 @@ export function ChatInterface() {
     setIsStreaming(true);
 
     try {
-      const token = await getToken();
       const response = await fetch(`${process.env.NEXT_PUBLIC_API_URL}/api/v1/chat/stream`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${token}`,
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
         },
         body: JSON.stringify({
           message: content,
@@ -1537,8 +1486,6 @@ export function MessageList({ messages }: MessageListProps) {
 
 ```typescript
 // frontend/lib/api/client.ts
-import { getToken } from '@clerk/nextjs';
-
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
 
 interface ApiResponse<T = any> {
@@ -1552,13 +1499,15 @@ class ApiClient {
     endpoint: string,
     options: RequestInit = {}
   ): Promise<ApiResponse<T>> {
-    const token = await getToken();
-    
+    const token =
+      typeof window !== 'undefined' ? sessionStorage.getItem('access_token') : null;
+
     const response = await fetch(`${API_BASE_URL}${endpoint}`, {
       ...options,
+      credentials: options.credentials ?? 'include',
       headers: {
         'Content-Type': 'application/json',
-        'Authorization': `Bearer ${token}`,
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
         ...options.headers,
       },
     });
@@ -1656,7 +1605,9 @@ export function useChat(options: UseChatOptions = {}) {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          'Authorization': `Bearer ${await getToken()}`,
+          ...(typeof window !== 'undefined' && sessionStorage.getItem('access_token')
+            ? { Authorization: `Bearer ${sessionStorage.getItem('access_token')}` }
+            : {}),
         },
         body: JSON.stringify({
           message: content,
@@ -1774,7 +1725,7 @@ def upgrade() -> None:
     op.create_table(
         'users',
         sa.Column('id', UUID(as_uuid=True), primary_key=True),
-        sa.Column('clerk_id', sa.String(255), unique=True, nullable=False, index=True),
+        sa.Column('google_id', sa.String(255), unique=True, nullable=True, index=True),
         sa.Column('email', sa.String(255), nullable=False),
         sa.Column('name', sa.String(255)),
         sa.Column('avatar_url', sa.String(500)),
@@ -1945,9 +1896,20 @@ class RedisCache:
 redis_cache = RedisCache()
 ```
 
+### 4.3 Production databases (GCP)
+
+When deployed via [terraform/gcp](../../terraform/gcp), PostgreSQL and Redis are **not** on localhost:
+
+- **PostgreSQL:** [Cloud SQL](https://cloud.google.com/sql) for PostgreSQL 15, **private IP only** (no public IPv4), reachable from Cloud Run through a **VPC access connector** and private services access ([terraform/gcp/cloudsql.tf](../../terraform/gcp/cloudsql.tf), [terraform/gcp/network.tf](../../terraform/gcp/network.tf)). The app receives `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`, and `POSTGRES_SSL_MODE=require` from Cloud Run env ([terraform/gcp/main.tf](../../terraform/gcp/main.tf)).
+- **Redis:** [Memorystore for Redis](https://cloud.google.com/memorystore/docs/redis) on a private host; Cloud Run gets `REDIS_HOST`, `REDIS_PORT`, `REDIS_DB` ([terraform/gcp/redis.tf](../../terraform/gcp/redis.tf)).
+
+Operational steps (migrations, smoke tests, OAuth URL alignment) are summarized in [project-docs/deployment/gcp-cloud-run.md](../deployment/gcp-cloud-run.md) and [terraform/gcp/README.md](../../terraform/gcp/README.md).
+
 ---
 
 ## 5. Environment Configuration
+
+**`project-docs` model narrative:** **`openai/gpt-4o-mini`** is described as the **default** OpenRouter model; **`openai/gpt-4o`**, **`meta-llama/llama-3-70b-instruct`**, and entries in `OPENROUTER_FALLBACK_MODELS` are **fallbacks**. Deployed values still follow `backend/.env` and Terraform.
 
 ### 5.1 Backend .env File
 
@@ -1972,15 +1934,18 @@ REDIS_PORT=6379
 REDIS_PASSWORD=
 REDIS_DB=0
 
-# OpenRouter
+# OpenRouter (project-docs narrative: gpt-4o-mini default; others fallbacks)
 OPENROUTER_API_KEY=sk-or-v1-xxxxxxxxxxxxx
 OPENROUTER_BASE_URL=https://openrouter.ai/api/v1
-OPENROUTER_DEFAULT_MODEL=anthropic/claude-3.5-sonnet
+OPENROUTER_DEFAULT_MODEL=openai/gpt-4o-mini
+OPENROUTER_FALLBACK_MODELS=openai/gpt-4o,meta-llama/llama-3-70b-instruct
 
-# Clerk Authentication
-CLERK_SECRET_KEY=sk_xxxxxxxxxxxxx
-CLERK_PUBLISHABLE_KEY=pk_xxxxxxxxxxxxx
-CLERK_WEBHOOK_SECRET=whsec_xxxxxxxxxxxxx
+# Google Sign-In (user login — Web client ID must match frontend NEXT_PUBLIC_GOOGLE_CLIENT_ID)
+GOOGLE_CLIENT_ID=xxxxxxxxxxxxx.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=GOCSPX-xxxxxxxxxxxxx
+
+# App JWT (32+ bytes in production)
+SECRET_KEY=your-long-random-secret-min-32-bytes
 
 # MCP Server Credentials (Optional - for OAuth)
 GITHUB_CLIENT_ID=xxxxxxxxxxxxx
@@ -1988,9 +1953,6 @@ GITHUB_CLIENT_SECRET=xxxxxxxxxxxxx
 
 NOTION_CLIENT_ID=xxxxxxxxxxxxx
 NOTION_CLIENT_SECRET=xxxxxxxxxxxxx
-
-GOOGLE_CLIENT_ID=xxxxxxxxxxxxx
-GOOGLE_CLIENT_SECRET=xxxxxxxxxxxxx
 
 # Rate Limiting
 RATE_LIMIT_REQUESTS=100
@@ -2006,10 +1968,7 @@ CORS_ORIGINS=http://localhost:3000,http://localhost:8000
 # frontend/.env.local
 
 NEXT_PUBLIC_API_URL=http://localhost:8000
-NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_xxxxxxxxxxxxx
-
-CLERK_SECRET_KEY=sk_xxxxxxxxxxxxx
-CLERK_WEBHOOK_SECRET=whsec_xxxxxxxxxxxxx
+NEXT_PUBLIC_GOOGLE_CLIENT_ID=xxxxxxxxxxxxx.apps.googleusercontent.com
 ```
 
 ---
@@ -2023,102 +1982,91 @@ CLERK_WEBHOOK_SECRET=whsec_xxxxxxxxxxxxx
 git clone <repository-url>
 cd personal-ai-agent
 
-# 2. Set up Python virtual environment (Backend)
+# 2. Backend (uv)
 cd backend
-python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
-pip install -r requirements.txt
-
-# 3. Set up Node.js environment (Frontend)
-cd ../frontend
-npm install
-
-# 4. Configure environment variables
-cp backend/.env.example backend/.env
+cp .env.example .env
 # Edit backend/.env with your credentials
+uv sync
 
-cp frontend/.env.example frontend/.env.local
+# 3. Frontend
+cd ../frontend
+cp .env.example .env.local
 # Edit frontend/.env.local with your credentials
+yarn install   # or: npm install
 
-# 5. Start PostgreSQL (macOS with Homebrew)
+# 4. Start PostgreSQL (macOS with Homebrew)
 brew services start postgresql
 # Or run with Docker:
 # docker run -d --name postgres -e POSTGRES_PASSWORD=your_password -p 5432:5432 postgres:15
 
-# 6. Start Redis
+# 5. Start Redis
 brew services start redis
 # Or run with Docker:
 # docker run -d --name redis -p 6379:6379 redis:7-alpine
 
-# 7. Run database migrations (Backend)
-cd backend
-alembic upgrade head
+# 6. Run database migrations (Backend)
+cd ../backend
+uv run alembic upgrade head
 
-# 8. Start the backend server
-uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+# 7. Start the backend server
+uv run uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
-# 9. Start the frontend (in a new terminal)
-cd frontend
-npm run dev
+# 8. Start the frontend (in a new terminal)
+cd ../frontend
+yarn dev   # or: npm run dev
 
-# 10. Open browser
+# 9. Open browser
 # Frontend: http://localhost:3000
 # API Docs: http://localhost:8000/docs
 ```
 
-### 6.2 Requirements Files
+### 6.2 Dependency manifests
 
-```txt
-# backend/requirements.txt
-fastapi==0.104.1
-uvicorn[standard]==0.24.0
-pydantic==2.5.0
-pydantic-settings==2.1.0
-sqlalchemy==2.0.23
-asyncpg==0.29.0
-alembic==1.12.1
-redis==5.0.1
-httpx==0.25.1
-python-dotenv==1.0.0
-langgraph==0.0.20
-langchain==0.1.0
-clerk-backend-api==0.1.0
-python-multipart==0.0.6
-email-validator==2.1.0
+Backend dependencies are declared in **`backend/pyproject.toml`** and resolved in **`backend/uv.lock`**. Install with `uv sync` from `backend/`.
+
+```toml
+# backend/pyproject.toml (excerpt)
+[project]
+requires-python = ">=3.11"
+dependencies = [
+    "mcp[cli]",
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    # …see repo for full list
+]
 ```
 
 ```json
-// frontend/package.json
+// frontend/package.json (as committed)
 {
-  "name": "personal-ai-agent-frontend",
-  "version": "1.0.0",
+  "name": "frontend",
+  "version": "0.1.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "build": "next build",
+    "build": "STATIC_EXPORT=1 next build",
     "start": "next start",
     "lint": "next lint"
   },
   "dependencies": {
-    "next": "14.0.4",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
-    "@clerk/nextjs": "^4.29.0",
-    "@heroicons/react": "^2.0.18",
-    "react-markdown": "^9.0.1",
-    "react-syntax-highlighter": "^15.5.0",
-    "zustand": "^4.4.7",
-    "tailwindcss": "^3.3.6",
-    "typescript": "^5.3.3"
+    "@react-oauth/google": "^0.13.5",
+    "date-fns": "^4.1.0",
+    "lucide-react": "^1.9.0",
+    "next": "14.2.18",
+    "react": "^18",
+    "react-dom": "^18",
+    "sonner": "^2.0.7",
+    "zustand": "^5.0.12"
   },
   "devDependencies": {
-    "@types/node": "^20.10.5",
-    "@types/react": "^18.2.45",
-    "@types/react-syntax-highlighter": "^15.5.11",
-    "autoprefixer": "^10.4.16",
-    "postcss": "^8.4.32",
-    "eslint": "^8.56.0",
-    "eslint-config-next": "14.0.4"
+    "@types/node": "^20",
+    "@types/react": "^18",
+    "@types/react-dom": "^18",
+    "eslint": "^8",
+    "eslint-config-next": "14.2.18",
+    "postcss": "^8",
+    "tailwindcss": "^3.4.1",
+    "typescript": "^5"
   }
 }
 ```
@@ -2177,15 +2125,64 @@ async def test_circular_dependency_detection():
 
 ---
 
-## 8. Summary
+## 8. Production deployment (GCP / Terraform)
 
-This engineering document provides a complete, production-ready design for the multi-agent personal AI system with:
+This section describes the **implemented** production path. Source of truth: [terraform/gcp](../../terraform/gcp) and [project-docs/deployment/gcp-cloud-run.md](../deployment/gcp-cloud-run.md).
+
+### 8.1 Terraform layout
+
+| File | Purpose |
+|------|---------|
+| [versions.tf](../../terraform/gcp/versions.tf) | Provider versions |
+| [main.tf](../../terraform/gcp/main.tf) | APIs, service account, Artifact Registry, Docker build/push, Cloud Run service, Secret IAM, Cloud Run env |
+| [network.tf](../../terraform/gcp/network.tf) | VPC, subnet, PSA range, VPC connector |
+| [cloudsql.tf](../../terraform/gcp/cloudsql.tf) | Cloud SQL instance, database, user (random password) |
+| [redis.tf](../../terraform/gcp/redis.tf) | Memorystore Redis instance |
+| [secrets.tf](../../terraform/gcp/secrets.tf) | Secret Manager secrets + versions for bootstrap values |
+| [variables.tf](../../terraform/gcp/variables.tf) | Input variables (`cors_origins`, `host`, `openrouter_default_model`, tiers, etc.) |
+| [outputs.tf](../../terraform/gcp/outputs.tf) | `cloud_run_url`, `cloud_sql_private_ip`, `redis_host`, … |
+
+### 8.2 Cloud Run service (summary)
+
+- **Resource:** `google_cloud_run_v2_service.app` — gen2, timeout from `request_timeout_seconds`, scaling from `min_instances` / `max_instances`.
+- **Image:** built from repository root [Dockerfile](../../Dockerfile) and pushed via `docker_registry_image`.
+- **Networking:** `vpc_access` uses `google_vpc_access_connector` with `egress = PRIVATE_RANGES_ONLY` for private SQL/Redis.
+- **Auth to GCP APIs:** runtime service account `google_service_account.run` with `secretmanager.secretAccessor` on required secrets.
+
+### 8.3 Environment and secrets (mirror of runtime)
+
+**Plain env (always set on container):** `APP_ENV`, `DEBUG`, `SECURE_COOKIES`, `CORS_ORIGINS`, `ALLOWED_HOSTS`, `HOST`, all `POSTGRES_*` and `REDIS_*` as in [main.tf](../../terraform/gcp/main.tf), `GOOGLE_CLIENT_ID`, `GOOGLE_OAUTH_SCOPES`, `GITHUB_CLIENT_ID`, `NOTION_CLIENT_ID`, `OPENROUTER_DEFAULT_MODEL`.
+
+**Secret Manager (optional depending on tfvars):** `SECRET_KEY`, `POSTGRES_PASSWORD`, `OPENROUTER_API_KEY`, `GOOGLE_CLIENT_SECRET`, `GITHUB_CLIENT_SECRET`, `GITHUB_TOKEN`, `NOTION_CLIENT_SECRET`, `NOTION_TOKEN` — see dynamic `env` blocks in [main.tf](../../terraform/gcp/main.tf).
+
+### 8.4 Outputs (for runbooks and CI)
+
+| Output | Use |
+|--------|-----|
+| `cloud_run_url` | User-facing HTTPS URL; set `HOST` / `CORS_ORIGINS` to match |
+| `cloud_sql_private_ip` | Alembic / admin clients inside VPC |
+| `cloud_sql_connection_name` | Cloud SQL Auth Proxy |
+| `redis_host` | Verification / debugging |
+| `artifact_registry_repository` | Manual image pushes if needed |
+| `run_service_account_email` | IAM audits |
+
+### 8.5 Local vs production
+
+- **Local:** `backend/.env` + local or remote Postgres/Redis; `uv run uvicorn`.
+- **Production:** same codebase; config from Cloud Run env + secrets; no requirement to run Next.js as a separate server in GCP (static files served by FastAPI).
+
+---
+
+## 9. Summary
+
+This engineering document describes the multi-agent personal AI system with:
 
 - **Backend**: FastAPI + LangGraph for agent orchestration
-- **Frontend**: Next.js 14 with real-time streaming
-- **Database**: PostgreSQL for persistent storage
-- **Cache**: Redis for state management and rate limiting
-- **Agents**: Intent, Managerial, Task Planner, and Action agents
-- **MCP Servers**: GitHub, Notion, Calendar, Gmail integrations
+- **Frontend**: Next.js (dev server locally; **static export** in the production container)
+- **Database**: PostgreSQL (local dev; **Cloud SQL** private in GCP)
+- **Cache**: Redis (local dev; **Memorystore** in GCP)
+- **Agents**: Intent, Managerial (graph), Task Planner (decomposition), Action (MCP), Response
+- **MCP**: GitHub, Notion, Calendar, Gmail integrations
+- **Production hosting**: **GCP Cloud Run** + Terraform module under `terraform/gcp`
 
-The system is designed to run without Docker, using local development servers with clear setup instructions.
+For setup commands and diagrams, use [deployment/gcp-cloud-run.md](../deployment/gcp-cloud-run.md) and [terraform/gcp/README.md](../../terraform/gcp/README.md). Local development remains supported without Docker for the app server; Docker is used for **building** the production image that Terraform deploys.

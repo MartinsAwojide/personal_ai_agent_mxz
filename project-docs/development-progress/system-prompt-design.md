@@ -1359,3 +1359,5 @@ class IntentAgent:
 ---
 
 This document provides complete system prompt designs for all four agents in the multi-agent architecture, with clear separation of concerns and production-ready formatting.
+
+**Hosting:** prompts run wherever the API runs (local `uvicorn` or **GCP Cloud Run**). For infrastructure and env vars, see [project-docs/deployment/gcp-cloud-run.md](../deployment/gcp-cloud-run.md).
