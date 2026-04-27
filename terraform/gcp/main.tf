@@ -283,6 +283,11 @@ resource "google_cloud_run_v2_service" "app" {
         }
       }
 
+      env {
+        name  = "OPENROUTER_DEFAULT_MODEL"
+        value = var.openrouter_default_model
+      }
+
       dynamic "env" {
         for_each = length(google_secret_manager_secret.google_oauth) > 0 ? [1] : []
         content {

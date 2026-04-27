@@ -27,11 +27,11 @@ _INVOKE_OPENAPI_EXAMPLES: dict[str, dict[str, Any]] = {
         },
     },
     "github_list_commits": {
-        "summary": "GitHub: list commits",
+        "summary": "GitHub: list commits (default branch if branch omitted)",
         "value": {
             "server_id": "github",
             "tool": "github_list_commits",
-            "arguments": {"owner": "octocat", "repo": "Hello-World", "branch": "main"},
+            "arguments": {"owner": "octocat", "repo": "Hello-World"},
         },
     },
     "notion_query_database": {

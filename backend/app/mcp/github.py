@@ -58,12 +58,12 @@ class GitHubMCPServer(MCPServer):
             ),
             ToolDefinition(
                 name="github_list_commits",
-                description="List commits on a branch.",
+                description="List commits on the default branch when branch is omitted; otherwise on the given ref.",
                 input_schema={                    "type": "object",
                     "properties": {
                         "owner": {"type": "string", "description": "GitHub org or user"},
                         "repo": {"type": "string", "description": "Repository name"},
-                        "branch": {"type": "string", "description": "Branch name", "default": "main"},
+                        "branch": {"type": "string", "description": "Optional branch or ref; omit to use the repository default branch"},
                     },
                     "required": ["owner", "repo"],
                 },
@@ -192,7 +192,11 @@ class GitHubMCPServer(MCPServer):
                     pr_number = arguments["pr_number"]
                     r = await client.get(f"{base_url}/pulls/{pr_number}")
                 elif tool_name == "github_list_commits":
-                    r = await client.get(f"{base_url}/commits", params={"sha": arguments.get("branch", "main")})
+                    commit_params = {}
+                    b = arguments.get("branch")
+                    if b:
+                        commit_params["sha"] = b
+                    r = await client.get(f"{base_url}/commits", params=commit_params)
                 elif tool_name == "github_create_issue":
                     payload = {"title": arguments["title"], "body": arguments.get("body", "")}
                     r = await client.post(f"{base_url}/issues", json=payload)

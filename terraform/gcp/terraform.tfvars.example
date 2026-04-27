@@ -13,6 +13,7 @@ secret_key = "REPLACE_WITH_LONG_RANDOM_SECRET"
 
 # Strongly recommended for chat
 openrouter_api_key = "REPLACE_OR_LEAVE_EMPTY"
+# openrouter_default_model = "openai/gpt-4o" # optional; default matches backend
 
 # Comma-separated; after first apply, set to output cloud_run_url (and any custom domains)
 cors_origins = "https://personal-ai-agent-xxxxx-uc.a.run.app"

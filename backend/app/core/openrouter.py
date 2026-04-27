@@ -21,6 +21,11 @@ class OpenRouterClient:
                 "X-Title": settings.APP_NAME,
             }
         )
+        logger.info(
+            "OpenRouter configured: default_model=%s base_url=%s",
+            settings.OPENROUTER_DEFAULT_MODEL,
+            base_url,
+        )
 
     async def complete(self, messages: List[Dict[str, str]], **kwargs) -> Dict[str, Any]:
         try:

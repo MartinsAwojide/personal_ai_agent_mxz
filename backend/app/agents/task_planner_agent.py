@@ -338,7 +338,7 @@ class TaskPlannerAgent:
                 {"role": "system", "content": prompt},
                 {"role": "user", "content": json.dumps(intent, indent=2)}
             ],
-            temperature=0.2,
+            temperature=0.1,
             max_tokens=2000
         )
 

@@ -64,10 +64,18 @@ async def github_get_pr_details(owner: str, repo: str, pr_number: int, user_id: 
         return await handle_response(r)
 
 @server.tool()
-async def github_list_commits(owner: str, repo: str, branch: str = "main", user_id: Optional[str] = None) -> Dict[str, Any]:
-    """List commits on a branch."""
+async def github_list_commits(
+    owner: str,
+    repo: str,
+    branch: Optional[str] = None,
+    user_id: Optional[str] = None,
+) -> Dict[str, Any]:
+    """List commits on the repo's default branch when branch is omitted; otherwise on the given ref."""
+    params: Dict[str, str] = {}
+    if branch:
+        params["sha"] = branch
     async with httpx.AsyncClient(timeout=30.0, headers=await get_headers(user_id=user_id)) as client:
-        r = await client.get(f"{BASE_URL}/repos/{owner}/{repo}/commits", params={"sha": branch})
+        r = await client.get(f"{BASE_URL}/repos/{owner}/{repo}/commits", params=params)
         return await handle_response(r)
 
 @server.tool()

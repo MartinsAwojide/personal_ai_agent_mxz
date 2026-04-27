@@ -15,8 +15,7 @@
       "tool": "github_list_commits",
       "arguments": {
         "owner": "octocat",
-        "repo": "Hello-World",
-        "branch": "main"
+        "repo": "Hello-World"
       }
     },
     "notion_query_database": {

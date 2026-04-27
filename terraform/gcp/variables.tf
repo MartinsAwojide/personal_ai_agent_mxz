@@ -35,6 +35,12 @@ variable "openrouter_api_key" {
   default     = ""
 }
 
+variable "openrouter_default_model" {
+  description = "OpenRouter model id; Cloud Run env OPENROUTER_DEFAULT_MODEL (matches backend config)"
+  type        = string
+  default     = "openai/gpt-4o"
+}
+
 variable "google_client_secret" {
   description = "Google OAuth client secret (optional); stored in Secret Manager if non-empty"
   type        = string

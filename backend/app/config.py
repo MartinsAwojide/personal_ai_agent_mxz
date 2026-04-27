@@ -110,7 +110,7 @@ class Settings(BaseSettings):
 
     OPENROUTER_API_KEY: str = config("OPENROUTER_API_KEY", default="")
     OPENROUTER_BASE_URL: str = config("OPENROUTER_BASE_URL", default="https://openrouter.ai/api/v1")
-    OPENROUTER_DEFAULT_MODEL: str = config("OPENROUTER_DEFAULT_MODEL", default="openai/gpt-3.5-turbo")
+    OPENROUTER_DEFAULT_MODEL: str = config("OPENROUTER_DEFAULT_MODEL", default="openai/gpt-4o")
     OPENROUTER_FALLBACK_MODELS: str = config("OPENROUTER_FALLBACK_MODELS", default="openai/gpt-4o,meta-llama/llama-3-70b-instruct")
 
     @computed_field
