@@ -114,3 +114,9 @@ yarn install
 yarn build
 yarn start
 ```
+
+## Deploy to GCP (Terraform)
+
+Infrastructure-as-code for **Cloud Run**, **Cloud SQL (Postgres)**, **Memorystore Redis**, **VPC**, **Artifact Registry**, and **Secret Manager** lives under [`terraform/gcp/`](terraform/gcp/). The root [`Dockerfile`](Dockerfile) builds the static Next export and runs FastAPI on one image (same-origin API, UI, and WebSockets).
+
+See **[terraform/gcp/README.md](terraform/gcp/README.md)** for prerequisites (`gcloud` / Application Default Credentials), `terraform.tfvars`, apply order, Alembic migrations, and smoke tests (`/health`, `/ws/chat`).

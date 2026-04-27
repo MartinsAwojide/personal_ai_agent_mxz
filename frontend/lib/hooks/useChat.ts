@@ -116,7 +116,7 @@ export function useChat(initialSessionId?: string) {
           id: m.id || nextId(),
           role: m.role === "agent" ? "assistant" : "user",
           content: m.message,
-          timestamp: new Date(m.created_at),
+          timestamp: new Date(m.timestamp ?? m.created_at),
         }));
         setMessages(historyMsgs);
       }

@@ -1,0 +1,46 @@
+# Copy to terraform.tfvars (do not commit secrets to git).
+# gcloud auth application-default login
+# cd terraform/gcp && terraform init && terraform apply
+
+project_id = "your-gcp-project-id"
+region     = "us-central1"
+
+service_name       = "personal-ai-agent"
+docker_image_tag   = "latest"
+
+# Required: openssl rand -hex 32 (or similar), 32+ bytes for HS256
+secret_key = "REPLACE_WITH_LONG_RANDOM_SECRET"
+
+# Strongly recommended for chat
+openrouter_api_key = "REPLACE_OR_LEAVE_EMPTY"
+
+# Comma-separated; after first apply, set to output cloud_run_url (and any custom domains)
+cors_origins = "https://personal-ai-agent-xxxxx-uc.a.run.app"
+
+# Public base URL for OpenRouter HTTP-Referer (same as primary CORS origin / service URL)
+host = "https://personal-ai-agent-xxxxx-uc.a.run.app"
+
+allowed_hosts = "*"
+debug         = false
+secure_cookies = true
+
+# Google Sign-In (optional but typical)
+google_client_id     = "your-google-oauth-client-id.apps.googleusercontent.com"
+google_client_secret = "" # set to enable server-side OAuth; stored in Secret Manager when non-empty
+# google_oauth_scopes  = "https://www.googleapis.com/auth/calendar ..." # optional; default matches backend
+
+# GitHub / Notion MCP (optional; *_secret and *_token stored in Secret Manager when non-empty)
+# github_client_id     = ""
+# github_client_secret = ""
+# github_token         = ""
+# notion_client_id     = ""
+# notion_client_secret = ""
+# notion_token         = ""
+
+# Optional tuning
+# cloud_sql_tier              = "db-f1-micro"
+# redis_memory_size_gb        = 1
+# min_instances               = 0
+# max_instances               = 5
+# request_timeout_seconds     = 3600
+# public_invoker              = true
