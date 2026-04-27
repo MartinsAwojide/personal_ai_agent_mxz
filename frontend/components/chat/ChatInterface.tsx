@@ -1,27 +1,41 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useChat } from "@/lib/hooks/useChat";
 import { ChatInput } from "./ChatInput";
 import { MessageList } from "./MessageList";
 import { SuggestionsBar } from "./SuggestionsBar";
 
 export function ChatInterface() {
+  const router = useRouter();
   const searchParams = useSearchParams();
   const initialSessionId = searchParams.get("session_id") ?? undefined;
   const initialPrompt = searchParams.get("prompt") ?? undefined;
 
-  const { messages, pending, typing, currentAgent, sendMessage } = useChat(initialSessionId);
+  const { messages, pending, typing, currentAgent, transportReady, sendMessage } =
+    useChat(initialSessionId);
   const [started, setStarted] = useState(false);
+  const autoPromptHandledRef = useRef(false);
 
-  // Auto-send preset prompt from Quick Actions
+  // Auto-send preset prompt from Quick Actions only after WS handshake attempt finishes
+  // (avoids racing connect vs send and spurious "WebSocket not connected" / duplicate sends).
   useEffect(() => {
-    if (initialPrompt && !started) {
-      setStarted(true);
-      sendMessage(initialPrompt);
-    }
-  }, [initialPrompt, started, sendMessage]);
+    if (!initialPrompt || !transportReady || started || autoPromptHandledRef.current) return;
+    autoPromptHandledRef.current = true;
+    setStarted(true);
+    const params = new URLSearchParams(searchParams.toString());
+    params.delete("prompt");
+    const next = params.toString();
+    const path = next ? `/chat?${next}` : "/chat";
+    window.history.replaceState(null, "", path);
+    router.replace(path, { scroll: false });
+    sendMessage(initialPrompt);
+  }, [initialPrompt, transportReady, started, sendMessage, router, searchParams]);
+
+  useEffect(() => {
+    if (!initialPrompt) autoPromptHandledRef.current = false;
+  }, [initialPrompt]);
 
   const handleSend = useCallback(
     (text: string) => {

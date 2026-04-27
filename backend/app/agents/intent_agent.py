@@ -127,10 +127,12 @@ class IntentAgent:
 
             validation_data = json.loads(content)
 
-            state["clarification_question"] = validation_data.get(
-                "clarification_question",
-                "Could you clarify your request?",
-            )
+            cq = validation_data.get("clarification_question")
+            if cq is None or (isinstance(cq, str) and not cq.strip()):
+                vi = state.get("validated_intent")
+                if isinstance(vi, dict):
+                    cq = vi.get("clarification_needed")
+            state["clarification_question"] = cq or "Could you clarify your request?"
 
             return state
 

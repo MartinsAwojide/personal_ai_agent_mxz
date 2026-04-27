@@ -7,6 +7,11 @@ type ChatWebSocketOptions = {
   onSessionCreated: (sessionId: string) => void;
   onError: (error: string) => void;
   onClose: () => void;
+  /**
+   * When true, a failed WS handshake does not call onError (REST fallback is normal in dev).
+   * Runtime errors from frames still use onError.
+   */
+  suppressHandshakeError?: boolean;
 };
 
 export class ChatWebSocket {
@@ -24,7 +29,14 @@ export class ChatWebSocket {
       base = window.location.origin;
     }
     const wsBase = base.replace(/^http/, "ws");
-    const socket = new WebSocket(`${wsBase}/ws/chat`);
+    const token =
+      typeof window !== "undefined"
+        ? sessionStorage.getItem("access_token")
+        : null;
+    const qs = token
+      ? `?access_token=${encodeURIComponent(token)}`
+      : "";
+    const socket = new WebSocket(`${wsBase}/ws/chat${qs}`);
     this.ws = socket;
 
     return new Promise((resolve) => {
@@ -38,7 +50,9 @@ export class ChatWebSocket {
       socket.onopen = () => finish(true);
 
       socket.onerror = () => {
-        this.opts.onError("WebSocket connection error");
+        if (!this.opts.suppressHandshakeError) {
+          this.opts.onError("WebSocket connection error");
+        }
         finish(false);
       };
 

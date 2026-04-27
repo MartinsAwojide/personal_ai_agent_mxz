@@ -17,6 +17,8 @@ export function useChat(initialSessionId?: string) {
   const [pending, setPending] = useState(false);
   const [typing, setTyping] = useState(false);
   const [currentAgent, setCurrentAgent] = useState<string | null>(null);
+  /** True after the initial WebSocket connect attempt settles (open, error, or timeout). */
+  const [transportReady, setTransportReady] = useState(false);
 
   const wsRef = useRef<ChatWebSocket | null>(null);
   const assistantIdRef = useRef<string | null>(null);
@@ -25,6 +27,7 @@ export function useChat(initialSessionId?: string) {
     if (typeof window === "undefined") return;
 
     const ws = new ChatWebSocket({
+      suppressHandshakeError: true,
       onSessionCreated: (sid) => setSessionId(sid),
       onStep: (step) => {
         setTyping(true);
@@ -90,12 +93,14 @@ export function useChat(initialSessionId?: string) {
     let cancelled = false;
     void ws.connect().then((ok) => {
       if (!cancelled && ok) wsRef.current = ws;
+      if (!cancelled) setTransportReady(true);
     });
 
     return () => {
       cancelled = true;
       ws.close();
       wsRef.current = null;
+      setTransportReady(false);
     };
   }, []);
 
@@ -191,5 +196,14 @@ export function useChat(initialSessionId?: string) {
     setCurrentAgent(null);
   }, []);
 
-  return { messages, sessionId, pending, typing, currentAgent, sendMessage, clearMessages };
+  return {
+    messages,
+    sessionId,
+    pending,
+    typing,
+    currentAgent,
+    transportReady,
+    sendMessage,
+    clearMessages,
+  };
 }

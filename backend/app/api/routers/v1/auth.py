@@ -20,7 +20,14 @@ router = APIRouter()
 class GoogleLoginRequest(BaseModel):
     id_token: str
 
-@router.post("/auth/google", response_model=UserRead)
+
+class GoogleAuthResponse(UserRead):
+    """User profile plus JWT for clients that need a token in JS (e.g. WebSocket query)."""
+
+    access_token: str
+
+
+@router.post("/auth/google", response_model=GoogleAuthResponse)
 async def auth_google(
     login_request: GoogleLoginRequest,
     response: Response,
@@ -51,8 +58,9 @@ async def auth_google(
     # Create our own app-specific JWT and set it in a cookie
     jwt_token = create_access_token(str(user.id))
     set_access_cookies(response, jwt_token)
-    
-    return user
+
+    u = UserRead.model_validate(user)
+    return GoogleAuthResponse(**u.model_dump(), access_token=jwt_token)
 
 
 @router.post("/auth/logout")

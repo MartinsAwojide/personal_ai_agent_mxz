@@ -15,7 +15,10 @@ logger = logging.getLogger(__name__)
 
 engine = create_async_engine(
     settings.DATABASE_URL,
-    echo=settings.DEBUG,
+    # Do not set echo=True: SQLAlchemy adds a default StreamHandler here while logs
+    # also propagate to the root, which duplicates every line. Use LOG_SQL (or DEBUG via
+    # app.logging_config) to enable SQL in one place.
+    echo=False,
     future=True,
 )
 

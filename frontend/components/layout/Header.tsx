@@ -29,7 +29,7 @@ export function Header() {
           A
         </div>
         <h1 className="font-semibold tracking-tight text-zinc-900">
-          Antigravity AI
+          Personal AI Agent
         </h1>
       </div>
 

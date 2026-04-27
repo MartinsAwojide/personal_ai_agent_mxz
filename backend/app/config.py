@@ -24,17 +24,31 @@ class Settings(BaseSettings):
     APP_NAME: str = config("APP_NAME", default="Personal AI Agent")
     APP_ENV: str = config("APP_ENV", default="development")
     DEBUG: bool = config("DEBUG", default=True, cast=bool)
+    # Root log level: DEBUG, INFO, WARNING, ERROR, CRITICAL (used by app.logging_config)
+    LOG_LEVEL: str = config("LOG_LEVEL", default="INFO")
+    # True: log SQL (sqlalchemy.engine) — use instead of engine echo; avoids duplicate lines
+    LOG_SQL: bool = config("LOG_SQL", default=False, cast=bool)
     DEV_AUTH_BYPASS: bool = config("DEV_AUTH_BYPASS", default=False, cast=bool)
     # Stable UUID string for the seeded dev user (see app.db.session._ensure_dev_user_row).
     DEV_USER_INTERNAL_ID: str = config("DEV_USER_INTERNAL_ID", default="11111111-1111-1111-1111-111111111111")
 
-    # Auth settings
-    SECRET_KEY: str = config("SECRET_KEY", default="a_very_secret_key")
+    # Auth settings — SECRET_KEY must be 32+ bytes for HS256; override in .env for production.
+    SECRET_KEY: str = config(
+        "SECRET_KEY",
+        default="personal-ai-agent-dev-secret-key-min-32bytes!",
+    )
     ALGORITHM: str = config("ALGORITHM", default="HS256")
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = config("ACCESS_TOKEN_EXPIRE_MINUTES", default=30, cast=int)
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = config(
+        "ACCESS_TOKEN_EXPIRE_MINUTES",
+        default=480,
+        cast=int,
+    )
     SECURE_COOKIES: bool = config("SECURE_COOKIES", default=False, cast=bool)
 
-    CORS_ORIGINS: str = config("CORS_ORIGINS", default="http://localhost:3000,http://localhost:8000")
+    CORS_ORIGINS: str = config(
+        "CORS_ORIGINS",
+        default="http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000",
+    )
     ALLOWED_HOSTS: str = config("ALLOWED_HOSTS", default="localhost,127.0.0.1,test,*")
     HOST: str = config("HOST", default="http://localhost:8000")
 
@@ -104,7 +118,12 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         return _parse_env_list(
             self.CORS_ORIGINS,
-            ["http://localhost:3000", "http://localhost:8000"],
+            [
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+                "http://localhost:8000",
+                "http://127.0.0.1:8000",
+            ],
         )
 
     @computed_field

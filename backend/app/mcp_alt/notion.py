@@ -8,8 +8,6 @@ from notion_client import Client
 from app.mcp_alt.utils import get_mcp_credentials
 from app.api.schemas import MCPServiceId
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("mcp-notion")
 
 server = FastMCP("notion")

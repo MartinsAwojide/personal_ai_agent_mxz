@@ -25,7 +25,14 @@ class ResponseAgent:
     async def generate_response(self, state: AgentState) -> AgentState:
         try:
             if state.get("needs_clarification"):
-                state["final_response"] = state.get("clarification_question")
+                text = state.get("clarification_question")
+                if not text:
+                    vi = state.get("validated_intent")
+                    if isinstance(vi, dict):
+                        text = vi.get("clarification_needed")
+                state["final_response"] = text or (
+                    "Could you share a bit more about what you need help with?"
+                )
                 return state
 
             raw_results = state.get("results")

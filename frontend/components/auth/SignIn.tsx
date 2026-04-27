@@ -5,6 +5,8 @@ import { GoogleLogin, GoogleOAuthProvider } from "@react-oauth/google";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { getApiBaseUrl } from "@/lib/api/client";
+
 const SignIn = () => {
   const router = useRouter();
   const [error, setError] = useState<string | null>(null);
@@ -17,8 +19,13 @@ const SignIn = () => {
     }
 
     try {
-      const response = await fetch("/api/v1/auth/google", {
+      const base = getApiBaseUrl().replace(/\/$/, "");
+      const path = "/api/v1/auth/google";
+      const url = base ? `${base}${path}` : path;
+
+      const response = await fetch(url, {
         method: "POST",
+        credentials: "include",
         headers: {
           "Content-Type": "application/json",
         },
@@ -26,11 +33,26 @@ const SignIn = () => {
       });
 
       if (response.ok) {
-        // The backend sets a cookie, so we can just redirect.
-        router.push("/dashboard"); // Redirect to the home page
+        const data = (await response.json()) as { access_token?: string };
+        if (data.access_token && typeof window !== "undefined") {
+          sessionStorage.setItem("access_token", data.access_token);
+        }
+        router.push("/dashboard");
       } else {
-        const errorData = await response.json();
-        setError(errorData.detail || "Login failed. Please try again.");
+        const errorText = await response.text();
+        let message = "Login failed. Please try again.";
+        try {
+          const errorData = JSON.parse(errorText) as { detail?: string };
+          message =
+            (typeof errorData.detail === "string" && errorData.detail) ||
+            message;
+        } catch {
+          if (response.status === 404) {
+            message =
+              "API not reachable from the dev server. Is the backend running on port 8000?";
+          }
+        }
+        setError(message);
       }
     } catch (err) {
       setError("An error occurred during login.");

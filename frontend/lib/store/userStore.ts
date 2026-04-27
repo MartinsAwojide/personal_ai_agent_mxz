@@ -33,7 +33,12 @@ export const useUserStore = create<UserState>()(
       setUser: (user) => set({ user, error: null }),
       setLoading: (isLoading) => set({ isLoading }),
       setError: (error) => set({ error }),
-      logout: () => set({ user: null, error: null }),
+      logout: () => {
+        if (typeof window !== "undefined") {
+          sessionStorage.removeItem("access_token");
+        }
+        set({ user: null, error: null });
+      },
     }),
     {
       name: 'user-storage',

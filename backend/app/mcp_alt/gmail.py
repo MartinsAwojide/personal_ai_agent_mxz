@@ -1,19 +1,15 @@
 from app.mcp_alt.utils import save_mcp_credentials
 from app.mcp_alt.utils import get_mcp_credentials
 from app.api.schemas import MCPServiceId
-import os
 import base64
 import logging
-from typing import Optional, Any, Dict, List
-import httpx
-from mcp.server.fastmcp import FastMCP
 import os
 import time
-import logging
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
+import httpx
+from mcp.server.fastmcp import FastMCP
+
 logger = logging.getLogger("mcp-gmail")
 
 server = FastMCP("gmail")

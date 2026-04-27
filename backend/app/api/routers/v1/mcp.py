@@ -3,8 +3,10 @@ import logging
 from typing import Annotated, Any
 from fastapi import APIRouter, Body, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.api.deps import get_current_user
+from app.api.deps import get_current_user, parse_uuid
+from app.api.schemas import MCPServiceId
 from app.db.database import get_db
+from app.db.repositories.mcp_credential_repository import MCPCredentialRepository
 from app.mcp.schema import InvokeRequest, InvokeResponse
 # from app.mcp.registry import mcp_registry
 from app.mcp_alt.registry import mcp_alt_registry
@@ -166,3 +168,40 @@ async def invoke_mcp_tool(
         result=result_data,
         error=None,
     )
+
+
+def _disconnect_target_server_id(integration_id: str) -> str | None:
+    allowed = {"github", "notion", "calendar", "gmail"}
+    if integration_id not in allowed:
+        return None
+    if integration_id in ("calendar", "gmail"):
+        return MCPServiceId.GOOGLE.value
+    return integration_id
+
+
+@router.post("/{integration_id}/disconnect")
+async def disconnect_mcp_integration(
+    integration_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: dict = Depends(get_current_user),
+) -> dict[str, str | bool]:
+    """Remove stored MCP credentials for an integration (matches frontend disconnect)."""
+    server_id = _disconnect_target_server_id(integration_id)
+    if server_id is None:
+        raise HTTPException(status_code=404, detail="Unknown integration")
+
+    uid = parse_uuid(user["user_id"], "user_id")
+    row = await MCPCredentialRepository.get_by_user_and_server(db, uid, server_id)
+    if not row:
+        return {"ok": True, "message": "Already disconnected."}
+
+    await MCPCredentialRepository.delete(db, row.id)
+    await db.commit()
+
+    if integration_id in ("calendar", "gmail"):
+        msg = (
+            "Disconnected Google account (Calendar and Gmail share the same credential row)."
+        )
+    else:
+        msg = f"Disconnected {integration_id}."
+    return {"ok": True, "message": msg}

@@ -26,6 +26,7 @@ dependencies = [
     "notion-client>=2.2.1",
     "google-api-python-client>=2.128.0",
     "requests>=2.31.0",
+    "colorama>=0.4.6",
 ]
 
 [dependency-groups]

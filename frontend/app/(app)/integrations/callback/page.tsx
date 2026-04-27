@@ -4,6 +4,10 @@ import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { exchangeOAuthCode } from "@/lib/integrations/api";
 
+function oauthDedupKey(code: string) {
+  return `mcp-oauth-code-used:${code}`;
+}
+
 function CallbackContent() {
   const searchParams = useSearchParams();
   const router = useRouter();
@@ -24,16 +28,36 @@ function CallbackContent() {
       return;
     }
 
-    const exchange = async () => {
-      // Must match exactly what was sent to fetchAuthorizeUrl
-      const redirectUri = `${window.location.origin}/integrations/callback`;
-      const res = await exchangeOAuthCode(provider, code, redirectUri);
+    // React 18 Strict Mode runs effects twice in dev; Google codes are single-use.
+    const dedupKey = oauthDedupKey(code);
+    if (typeof window !== "undefined" && sessionStorage.getItem(dedupKey)) {
+      setStatus("Authorization already processed. Redirecting...");
+      setTimeout(() => router.push("/integrations"), 800);
+      return;
+    }
+    if (typeof window !== "undefined") {
+      sessionStorage.setItem(dedupKey, "1");
+    }
 
-      if (res.success) {
-        setStatus(`Authorization with ${provider} successful! Redirecting...`);
-        setTimeout(() => router.push("/integrations"), 1500);
-      } else {
-        setError(res.error);
+    const exchange = async () => {
+      const redirectUri = `${window.location.origin}/integrations/callback`;
+      try {
+        const res = await exchangeOAuthCode(provider, code, redirectUri);
+
+        if (res.success) {
+          setStatus(`Authorization with ${provider} successful! Redirecting...`);
+          setTimeout(() => router.push("/integrations"), 1500);
+        } else {
+          if (typeof window !== "undefined") {
+            sessionStorage.removeItem(dedupKey);
+          }
+          setError(res.error);
+        }
+      } catch {
+        if (typeof window !== "undefined") {
+          sessionStorage.removeItem(dedupKey);
+        }
+        setError("Token exchange failed. Please try connecting again.");
       }
     };
 

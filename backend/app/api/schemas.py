@@ -21,6 +21,27 @@ class AuditLogRead(BaseModel):
     class Config:
         from_attributes = True
 
+
+class TaskRead(BaseModel):
+    id: UUID
+    session_id: str
+    plan_id: UUID
+    step: int
+    description: str
+    mcp_server: str
+    tool: str
+    parameters: dict
+    depends_on: Optional[list]
+    status: Optional[str]
+    result: Optional[Any] = None
+    error: Optional[str]
+    created_at: Optional[datetime]
+    updated_at: Optional[datetime]
+
+    class Config:
+        from_attributes = True
+
+
 class ExecutionPlanRead(BaseModel):
     id: UUID
     user_id: UUID
@@ -31,6 +52,7 @@ class ExecutionPlanRead(BaseModel):
     task_results: Optional[dict]
     task_errors: Optional[dict]
     execution_order: Optional[list]
+    tasks: List[TaskRead] = Field(default_factory=list)
     created_at: Optional[datetime]
     updated_at: Optional[datetime]
     completed_at: Optional[datetime]
@@ -48,24 +70,6 @@ class ChatHistoryRead(BaseModel):
     class Config:
         from_attributes = True
 
-class TaskRead(BaseModel):
-    id: UUID
-    session_id: str
-    plan_id: UUID
-    step: int
-    description: str
-    mcp_server: str
-    tool: str
-    parameters: dict
-    depends_on: Optional[list]
-    status: Optional[str]
-    result: Optional[dict]
-    error: Optional[str]
-    created_at: Optional[datetime]
-    updated_at: Optional[datetime]
-
-    class Config:
-        from_attributes = True
 
 # SessionRead for session_router
 class SessionRead(BaseModel):

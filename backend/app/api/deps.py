@@ -36,10 +36,12 @@ async def get_current_user(
     db: AsyncSession = Depends(get_session),
 ) -> CurrentUser:
 
-    # 1. Try to get from Cookie first
+    # 1. Cookie (httponly; primary for same-origin fetches)
     raw = request.cookies.get("access_token")
-    
-    # 2. Fallback to Authorization Header
+    # 2. Query string (browsers cannot set Authorization on WebSocket; optional fallback)
+    if not raw:
+        raw = request.query_params.get("access_token")
+    # 3. Authorization header / HTTPBearer
     if not raw:
         raw = parse_bearer_token(authorization) or (creds.credentials if creds else None)
     
@@ -71,11 +73,15 @@ async def get_current_user(
 
 
 async def get_current_user_optional(
+    request: Request,
     authorization: Annotated[str | None, Header(alias="Authorization")] = None,
     creds: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)] = None,
+    db: AsyncSession = Depends(get_session),
 ) -> CurrentUser | None:
     try:
-        return await get_current_user(authorization=authorization, creds=creds)
+        return await get_current_user(
+            request, authorization=authorization, creds=creds, db=db
+        )
     except HTTPException as exc:
         if exc.status_code == 401:
             return None

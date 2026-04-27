@@ -48,6 +48,13 @@ class AuthMiddleware(BaseHTTPMiddleware):
                     status_code=status.HTTP_401_UNAUTHORIZED,
                     content={"detail": "Invalid token, Please login again"}
                 )
+        except jwt.ExpiredSignatureError:
+            logger.info("JWT expired for %s", path)
+            return JSONResponse(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                content={"detail": "Session expired, please log in again"},
+                headers={"WWW-Authenticate": "Bearer"},
+            )
         except jwt.PyJWTError as e:
             log_exception(logger, e, context="JWT decode failed in AuthMiddleware")
             return JSONResponse(

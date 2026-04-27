@@ -33,17 +33,21 @@ async def get_plan_status(
     """
     plan = await plan_repo.get(plan_id)
 
-    # Security check: Ensure the requested plan belongs to the current user.
-    if not plan or str(plan.user_id) != user.get("user_id"):
+    if not plan or str(plan["user_id"]) != user.get("user_id"):
+        raise HTTPException(status_code=404, detail="Plan not found or access denied")
+
+    await plan_repo.refresh_aggregate_status(str(plan_id))
+    plan = await plan_repo.get(plan_id)
+    if not plan:
         raise HTTPException(status_code=404, detail="Plan not found or access denied")
 
     return {
-        "plan_id": plan.id,
-        "status": plan.status,
-        "intent": plan.intent_type,
-        "tasks": plan.tasks,
-        "task_status": plan.task_status,
-        "task_results": plan.task_results,
-        "created_at": plan.created_at,
-        "completed_at": plan.completed_at,
+        "plan_id": plan["id"],
+        "status": plan["status"],
+        "intent": plan["intent_type"],
+        "tasks": plan["tasks"],
+        "task_status": plan["task_status"],
+        "task_results": plan["task_results"],
+        "created_at": plan["created_at"],
+        "completed_at": plan["completed_at"],
     }

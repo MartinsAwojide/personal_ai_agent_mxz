@@ -10,8 +10,6 @@ from google.auth.transport.requests import Request
 from app.mcp_alt.utils import get_mcp_credentials, save_mcp_credentials
 from app.api.schemas import MCPServiceId
 
-# Configure logging
-logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("mcp-calendar")
 
 server = FastMCP("calendar")

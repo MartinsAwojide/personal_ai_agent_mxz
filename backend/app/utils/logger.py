@@ -1,6 +1,8 @@
 import logging
 from typing import Any, Optional
 
+# Root handlers and format are set in app.logging_config.configure_logging (see app.main).
+
 def get_logger(name: str) -> logging.Logger:
     """Return a namespaced logger (``app.<module>`` style)."""
     return logging.getLogger(name)

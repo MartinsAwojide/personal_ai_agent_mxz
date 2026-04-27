@@ -1,11 +1,12 @@
 import asyncio
-import time
+import copy
 import json
 import logging
+import re
 from typing import Dict, Any, List
 
 from app.utils.logger import log_exception
-from app.agents.state import AgentState, TaskStatus
+from app.agents.state import AgentState
 from app.mcp_alt.registry import MCPAltRegistry
 from app.services.cache_service import redis_client
 from app.db.repositories.user_repository import UserRepository
@@ -21,6 +22,77 @@ from app.core.prompts import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Parser LLM output caps — calendar JSON can be large; low max_tokens truncates mid-string and breaks json.loads.
+_PARSER_MAX_TOKENS: Dict[str, int] = {
+    "calendar": 8192,
+    "gmail": 4096,
+    "notion": 3000,
+    "github": 2000,
+}
+
+
+def _compact_calendar_for_parser_prompt(data: Any, max_attendees: int = 6, desc_max: int = 600) -> Any:
+    """Shrink calendar tool payloads before sending to the parser LLM (attendees/descriptions blow up tokens)."""
+
+    def trim_event(ev: Any) -> None:
+        if not isinstance(ev, dict):
+            return
+        att = ev.get("attendees")
+        if isinstance(att, list) and len(att) > max_attendees:
+            n = len(att)
+            slim = []
+            for a in att[:max_attendees]:
+                if isinstance(a, dict):
+                    slim.append({k: a.get(k) for k in ("email", "responseStatus", "self", "organizer") if k in a})
+                else:
+                    slim.append(a)
+            ev["attendees"] = slim
+            ev["_attendees_omitted"] = n - max_attendees
+        desc = ev.get("description")
+        if isinstance(desc, str) and len(desc) > desc_max:
+            ev["description"] = desc[:desc_max] + "…"
+
+    def walk(o: Any) -> None:
+        if isinstance(o, dict):
+            if o.get("kind") == "calendar#event" or (
+                "summary" in o and "start" in o
+            ):
+                trim_event(o)
+            for v in o.values():
+                walk(v)
+        elif isinstance(o, list):
+            for item in o:
+                walk(item)
+
+    cloned = copy.deepcopy(data)
+    walk(cloned)
+    return cloned
+
+
+def _payload_for_parser(mcp_server: str, result: Any) -> Any:
+    if mcp_server == "calendar":
+        return _compact_calendar_for_parser_prompt(result)
+    return result
+
+
+def _parse_json_from_llm(content: str) -> Any:
+    """Parse JSON from model output; strip fences and accept first value if trailing junk."""
+    text = (content or "").strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines:
+            lines = lines[1:]
+        while lines and lines[-1].strip() in ("```", ""):
+            lines.pop()
+        text = "\n".join(lines).strip()
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        dec = json.JSONDecoder()
+        obj, _ = dec.raw_decode(text)
+        return obj
+
 
 class ActionAgent:
     """
@@ -87,27 +159,38 @@ class ActionAgent:
             logger.info(f"No specialized parser for {mcp_server}, returning raw result")
             return result
 
+        payload = _payload_for_parser(mcp_server, result)
+        max_tokens = _PARSER_MAX_TOKENS.get(mcp_server, 2000)
+
         try:
             response = await self.openrouter.complete(
                 messages=[
                     {"role": "system", "content": prompt},
-                    {"role": "user", "content": f"Parse and structure this raw tool result:\n{self._safe_json_dumps(result)}"},
+                    {
+                        "role": "user",
+                        "content": f"Parse and structure this raw tool result:\n{self._safe_json_dumps(payload)}",
+                    },
                 ],
                 temperature=0.1,
-                max_tokens=2000, # Increased from 1000 to handle large Gmail results
-                response_format={"type": "json_object"}
+                max_tokens=max_tokens,
+                response_format={"type": "json_object"},
             )
-            
+
             parsed_content = response["choices"][0]["message"]["content"]
-            logger.info(f"Action agent parsed result for {mcp_server}: {parsed_content}")
-            return json.loads(parsed_content)
+            preview = (parsed_content or "")[:400]
+            logger.debug(
+                "Action agent parser raw preview for %s (%d chars): %s",
+                mcp_server,
+                len(parsed_content or ""),
+                preview,
+            )
+            return _parse_json_from_llm(parsed_content)
         except Exception as e:
-            logger.error(f"Failed to parse result for {mcp_server}: {e}")
-            return result # Fallback to raw result
+            logger.error("Failed to parse result for %s: %s", mcp_server, e)
+            return result  # Fallback to raw result
 
     def _resolve_path(self, data: Any, path: str) -> Any:
         """Resolve a dot-notated path in a nested structure (dict/list)."""
-        import re
         parts = path.split('.')
         curr = data
         for part in parts:
@@ -137,8 +220,6 @@ class ActionAgent:
 
     def _substitute_placeholders(self, value: Any, state: AgentState, plan_tasks: List[Dict] = None) -> Any:
         """Recursively substitute {{...}} placeholders in parameters."""
-        import re
-        
         if isinstance(value, dict):
             return {k: self._substitute_placeholders(v, state, plan_tasks) for k, v in value.items()}
         if isinstance(value, list):
@@ -151,14 +232,12 @@ class ActionAgent:
             path = match.group(1).strip()
             user_context = state.get("user_context") or {}
             result = self._resolve_path(user_context, path)
-            print(f"DEBUG: Resolving context path '{path}' -> {result}")
             if result is None:
                 logger.warning(f"Context value missing for placeholder: {match.group(0)}. Context: {user_context}")
                 return "" # Return empty string instead of the placeholder
             return str(result)
-        
-        print(f"DEBUG: Substituting in value: {value}")
-        value = re.sub(r'\{\{\s*user_context\.([\w\.]+)\s*\}\}', replace_context, value)
+
+        value = re.sub(r"\{\{\s*user_context\.([\w\.]+)\s*\}\}", replace_context, value)
 
         # 2. Handle {{task_X_output.PATH}}
         def replace_output(match):

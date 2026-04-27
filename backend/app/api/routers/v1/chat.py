@@ -30,6 +30,7 @@ def get_managerial_graph():
     graph = create_managerial_graph()
     return graph
 
+@router.post("", response_model=ChatResponse)
 @router.post("/", response_model=ChatResponse)
 async def chat(
     request: ChatRequest,

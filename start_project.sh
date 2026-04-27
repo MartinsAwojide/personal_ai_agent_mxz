@@ -17,7 +17,7 @@ echo "Environment variables set up."
 # --- Dependency Installation ---
 echo "Installing backend dependencies..."
 (cd backend && uv sync)
-echo "Backend dependencies installed.
+echo "Backend dependencies installed."
 
 echo "Installing frontend dependencies..."
 (cd frontend && yarn install)

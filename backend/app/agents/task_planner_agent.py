@@ -1,4 +1,4 @@
-from typing import List, Dict, Any, Set
+from typing import List, Dict, Any, Set, Optional
 from collections import deque
 import uuid
 import json
@@ -17,6 +17,59 @@ from app.mcp_alt.registry import MCPAltRegistry
 from app.utils.logger import log_exception
 
 logger = logging.getLogger(__name__)
+
+_JSON_DEC = json.JSONDecoder()
+
+
+def _raw_json_at(s: str, idx: int) -> Any:
+    """Decode the first complete JSON value starting at idx (ignores trailing junk)."""
+    j = idx
+    while j < len(s) and s[j] in " \t\n\r":
+        j += 1
+    if j >= len(s):
+        raise json.JSONDecodeError("Expecting value", s, idx)
+    val, _end = _JSON_DEC.raw_decode(s, j)
+    return val
+
+
+def _parse_llm_task_json(s: str) -> Any:
+    """Parse a JSON blob; fall back to raw_decode when json.loads hits 'Extra data'."""
+    s = s.strip()
+    if not s:
+        raise json.JSONDecodeError("empty", s, 0)
+    try:
+        return json.loads(s)
+    except json.JSONDecodeError as e:
+        try:
+            return _raw_json_at(s, 0)
+        except json.JSONDecodeError:
+            raise e
+
+
+def _first_json_value_start(content: str) -> Optional[int]:
+    """Index of first `{` or `[` that likely starts planner JSON."""
+    for i, ch in enumerate(content):
+        if ch in "{[":
+            return i
+    return None
+
+
+def _extract_and_parse_planner_output(content: str) -> Any:
+    """
+    Extract planner JSON from model output (fenced block, or first object/array).
+    Handles trailing prose and invalid 'array + , execution_order' hybrids via raw_decode.
+    """
+    json_match = re.search(r"```(?:json)?\s*(.*?)\s*```", content, re.DOTALL)
+    if json_match:
+        return _parse_llm_task_json(json_match.group(1))
+
+    start = _first_json_value_start(content)
+    if start is None:
+        logger.error("Failed to find JSON in LLM response. Raw content:\n%s", content)
+        raise ValueError("Invalid format from LLM: no JSON block found")
+
+    return _parse_llm_task_json(content[start:])
+
 
 class TaskPlannerAgent:
     """
@@ -43,7 +96,6 @@ class TaskPlannerAgent:
 
             # Decompose intent into tasks using the LLM
             tasks = await self._decompose_intent_with_llm(intent, state)
-            print(f"DEBUG: tasks={tasks} (type={type(tasks)})")
             logger.info(f"Decomposed intent into {len(tasks)} tasks: {tasks}")
 
             # Validate dependencies
@@ -291,74 +343,61 @@ class TaskPlannerAgent:
         )
 
         content = response["choices"][0]["message"]["content"]
-        
-        # Extract JSON from the response - more robust regex
-        json_match = re.search(r'```(?:json)?\s*(.*?)\s*```', content, re.DOTALL)
-        tasks_json = None
-        
-        if json_match:
-            tasks_json = json_match.group(1)
-        else:
-            # Fallback: try to find anything that looks like a JSON array
-            array_match = re.search(r'(\[.*\])', content, re.DOTALL)
-            if array_match:
-                tasks_json = array_match.group(1)
-            else:
-                logger.error(f"Failed to find JSON block in LLM response. Raw content:\n{content}")
-                raise ValueError("Invalid format from LLM: no JSON block found")
 
         try:
-            tasks_data = json.loads(tasks_json)
-            
-            # Handle wrapped format: {"tasks": [...], "execution_order": [...]}
-            if isinstance(tasks_data, dict) and "tasks" in tasks_data:
-                logger.info("Detected wrapped JSON format from LLM")
-                tasks_data = tasks_data["tasks"]
-                
-            if not isinstance(tasks_data, list):
-                # If it's a single dict, wrap it in a list
-                if isinstance(tasks_data, dict):
-                    tasks_data = [tasks_data]
-                else:
-                    raise ValueError(f"Expected list of tasks from LLM, got {type(tasks_data).__name__}")
-            
-            # Assign a UUID to each task, but preserve the original ID for dependency resolution
-            for i, task in enumerate(tasks_data):
-                orig_id = task.get("task_id")
-                task["original_task_id"] = str(orig_id) if orig_id is not None else None
-                
-                # Normalize arguments/parameters
-                if "arguments" not in task and "parameters" in task:
-                    task["arguments"] = task["parameters"]
-                if "arguments" not in task:
-                    task["arguments"] = {}
-                
-                # Ensure step is an integer and present
-                if "step" not in task:
-                    if orig_id is not None:
-                        try:
-                            # Try to extract number from "task_1" or "1"
-                            nums = re.findall(r'\d+', str(orig_id))
-                            if nums:
-                                task["step"] = int(nums[0])
-                            else:
-                                task["step"] = i + 1
-                        except (ValueError, TypeError):
-                            task["step"] = i + 1
-                    else:
-                        task["step"] = i + 1
-                else:
+            tasks_data = _extract_and_parse_planner_output(content)
+        except (json.JSONDecodeError, ValueError) as e:
+            logger.error(
+                "Failed to parse planner JSON from LLM. Error: %s\nRaw content:\n%s",
+                e,
+                content,
+            )
+            raise ValueError(f"Failed to decode JSON from LLM response: {e}") from e
+
+        # Handle wrapped format: {"tasks": [...], "execution_order": [...]}
+        if isinstance(tasks_data, dict) and "tasks" in tasks_data:
+            logger.info("Detected wrapped JSON format from LLM")
+            tasks_data = tasks_data["tasks"]
+
+        if not isinstance(tasks_data, list):
+            if isinstance(tasks_data, dict):
+                tasks_data = [tasks_data]
+            else:
+                raise ValueError(
+                    f"Expected list of tasks from LLM, got {type(tasks_data).__name__}"
+                )
+
+        # Assign a UUID to each task, but preserve the original ID for dependency resolution
+        for i, task in enumerate(tasks_data):
+            orig_id = task.get("task_id")
+            task["original_task_id"] = str(orig_id) if orig_id is not None else None
+
+            if "arguments" not in task and "parameters" in task:
+                task["arguments"] = task["parameters"]
+            if "arguments" not in task:
+                task["arguments"] = {}
+
+            if "step" not in task:
+                if orig_id is not None:
                     try:
-                        task["step"] = int(task["step"])
+                        nums = re.findall(r"\d+", str(orig_id))
+                        if nums:
+                            task["step"] = int(nums[0])
+                        else:
+                            task["step"] = i + 1
                     except (ValueError, TypeError):
                         task["step"] = i + 1
-                
-                task["task_id"] = str(uuid.uuid4())
-                
-            return tasks_data
-        except json.JSONDecodeError as e:
-            logger.error(f"Failed to decode JSON from LLM response. Error: {e}\nAttempted to parse:\n{tasks_json}")
-            raise ValueError(f"Failed to decode JSON from LLM response: {e}")
+                else:
+                    task["step"] = i + 1
+            else:
+                try:
+                    task["step"] = int(task["step"])
+                except (ValueError, TypeError):
+                    task["step"] = i + 1
+
+            task["task_id"] = str(uuid.uuid4())
+
+        return tasks_data
 
 def create_task_planner_node(mcp_registry: MCPAltRegistry, plan_repo: PlanRepository, openrouter_client: OpenRouterClient, user_repo: UserRepository, audit_repo: AuditRepository):
     """Create Task Planner node for LangGraph."""
